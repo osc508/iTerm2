@@ -25,6 +25,8 @@ typedef NS_ENUM(NSInteger, iTermLinesShiftedReason) {
 @class VT100Screen;
 @class VT100ScreenMutableState;
 @class iTermProgramStatusReport;
+@class iTermSemanticTreeAnnouncement;
+@class iTermSemanticTreeSnapshot;
 @class iTermBackgroundCommandRunnerPool;
 @class iTermColorMap;
 @class iTermConductorRecovery;
@@ -685,5 +687,11 @@ typedef NS_ENUM(NSUInteger, PTYSessionResizePermission) {
 // VT100ScreenMutableState.progressGeneration as of the restore.
 - (void)screenProgressWasRestored:(VT100ScreenProgress)progress
                        generation:(NSInteger)generation;
+
+@optional
+
+// OSC 508. There is a new tree, no tree, or something to announce.
+- (void)screenSemanticTreeDidChange:(iTermSemanticTreeSnapshot * _Nonnull)snapshot
+                      announcements:(NSArray<iTermSemanticTreeAnnouncement *> * _Nonnull)announcements;
 
 @end

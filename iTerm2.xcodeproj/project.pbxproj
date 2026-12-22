@@ -3757,6 +3757,11 @@
 		A6CC2D252E4BEA2500F8D620 /* graph-discovery-api.js in Resources */ = {isa = PBXBuildFile; fileRef = A6CC2D1A2E4B9E8B00F8D620 /* graph-discovery-api.js */; };
 		A6CC2D272E4BEA2500F8D620 /* graph-discovery-api.js in Resources */ = {isa = PBXBuildFile; fileRef = A6CC2D1A2E4B9E8B00F8D620 /* graph-discovery-api.js */; };
 		A6CC49882C06E173003484B2 /* iTermPermissionsHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6CC49872C06E173003484B2 /* iTermPermissionsHelper.swift */; };
+		9EB7680512BAF26FBFC104D1 /* iTermSemanticTreeSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FC26C7F5D1076296798B3D2 /* iTermSemanticTreeSession.swift */; };
+		B4B195F2E717AE432CD4AC0D /* iTermSemanticTreePresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 353AE24DF0C72C36BE472BEE /* iTermSemanticTreePresenter.swift */; };
+		A2311B81A309F18E0ED958C4 /* iTermSemanticTreeJSON.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCB3ED29B52D53245D4697E8 /* iTermSemanticTreeJSON.swift */; };
+		6AC32254FD706370E23E1AF8 /* iTermSemanticTreeElement.swift in Sources */ = {isa = PBXBuildFile; fileRef = 984956D70E80288E0EF0BF06 /* iTermSemanticTreeElement.swift */; };
+		2614AC4D46BDDC0E41AD5803 /* iTermSemanticTree.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10E6B16ACB674E790B51CEB1 /* iTermSemanticTree.swift */; };
 		A6CC498A2C06EB4E003484B2 /* SettingsSecureTextField.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6CC49892C06EB4E003484B2 /* SettingsSecureTextField.swift */; };
 		A6CC498C2C08E03A003484B2 /* AttributedStringSaver.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6CC498B2C08E03A003484B2 /* AttributedStringSaver.swift */; };
 		A6CC498E2C08E567003484B2 /* CommandShareMenuProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6CC498D2C08E567003484B2 /* CommandShareMenuProvider.swift */; };
@@ -8238,6 +8243,11 @@
 		A6CC2D1C2E4BA12D00F8D620 /* iTermBrowserGraphDiscoveryHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTermBrowserGraphDiscoveryHandler.swift; sourceTree = "<group>"; };
 		A6CC2D212E4BA8DD00F8D620 /* graph-discovery.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "graph-discovery.js"; sourceTree = "<group>"; };
 		A6CC49872C06E173003484B2 /* iTermPermissionsHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTermPermissionsHelper.swift; sourceTree = "<group>"; };
+		1FC26C7F5D1076296798B3D2 /* iTermSemanticTreeSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTermSemanticTreeSession.swift; sourceTree = "<group>"; };
+		353AE24DF0C72C36BE472BEE /* iTermSemanticTreePresenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTermSemanticTreePresenter.swift; sourceTree = "<group>"; };
+		FCB3ED29B52D53245D4697E8 /* iTermSemanticTreeJSON.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTermSemanticTreeJSON.swift; sourceTree = "<group>"; };
+		984956D70E80288E0EF0BF06 /* iTermSemanticTreeElement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTermSemanticTreeElement.swift; sourceTree = "<group>"; };
+		10E6B16ACB674E790B51CEB1 /* iTermSemanticTree.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iTermSemanticTree.swift; sourceTree = "<group>"; };
 		A6CC49892C06EB4E003484B2 /* SettingsSecureTextField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSecureTextField.swift; sourceTree = "<group>"; };
 		A6CC498B2C08E03A003484B2 /* AttributedStringSaver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttributedStringSaver.swift; sourceTree = "<group>"; };
 		A6CC498D2C08E567003484B2 /* CommandShareMenuProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandShareMenuProvider.swift; sourceTree = "<group>"; };
@@ -15274,6 +15284,11 @@
 				A60BD9121B3913F6007D7F11 /* iTermTextViewAccessibilityHelper.m */,
 				A60BD9111B3913F6007D7F11 /* iTermTextViewAccessibilityHelper.h */,
 				A6CC49872C06E173003484B2 /* iTermPermissionsHelper.swift */,
+				1FC26C7F5D1076296798B3D2 /* iTermSemanticTreeSession.swift */,
+				353AE24DF0C72C36BE472BEE /* iTermSemanticTreePresenter.swift */,
+				FCB3ED29B52D53245D4697E8 /* iTermSemanticTreeJSON.swift */,
+				984956D70E80288E0EF0BF06 /* iTermSemanticTreeElement.swift */,
+				10E6B16ACB674E790B51CEB1 /* iTermSemanticTree.swift */,
 			);
 			path = Accessibility;
 			sourceTree = "<group>";
@@ -19874,6 +19889,11 @@
 				534B6C6923DC20120031FED2 /* PasteEvent.m in Sources */,
 				A67A500726C73EDA00281693 /* VT100Terminal.m in Sources */,
 				A6CC49882C06E173003484B2 /* iTermPermissionsHelper.swift in Sources */,
+				9EB7680512BAF26FBFC104D1 /* iTermSemanticTreeSession.swift in Sources */,
+				B4B195F2E717AE432CD4AC0D /* iTermSemanticTreePresenter.swift in Sources */,
+				A2311B81A309F18E0ED958C4 /* iTermSemanticTreeJSON.swift in Sources */,
+				6AC32254FD706370E23E1AF8 /* iTermSemanticTreeElement.swift in Sources */,
+				2614AC4D46BDDC0E41AD5803 /* iTermSemanticTree.swift in Sources */,
 				A6AFE93523FE537700D489C7 /* iTermRestorableStateRecord.m in Sources */,
 				A6069F362DF79A5600EE6CC7 /* SystemFolderIconProvider.swift in Sources */,
 				A653F69524D00BD80062377E /* iTermDatabase.m in Sources */,

@@ -1,0 +1,706 @@
+//
+//  iTermSemanticTreePresenter.swift
+//  iTerm2SharedARC
+//
+//  Presents the trees of the Semantic Tree Protocol (OSC 508) to assistive
+//  technology. See https://osc508.github.io/spec/.
+//
+
+import AppKit
+
+extension SemanticTree.Node {
+    var isTextField: Bool {
+        role == "textbox" || role == "searchbox" || (role == "combobox" && (value != nil || sel != nil) && !readonly)
+    }
+
+    var isDialog: Bool {
+        role == "dialog" || role == "alertdialog"
+    }
+
+    var liveness: SemanticTree.Live {
+        if let live { return live }
+        switch role {
+        case "alert": return .assertive
+        case "status": return .polite
+        default: return .off
+        }
+    }
+
+    /// The platform's role and subrole. Those without a constant are the ones
+    /// that WebKit and Chromium use, which VoiceOver knows.
+    var platformRole: (NSAccessibility.Role, NSAccessibility.Subrole?) {
+        switch role {
+        case "region": return (.group, .init(rawValue: "AXLandmarkRegion"))
+        case "heading": return (.init(rawValue: "AXHeading"), nil)
+        case "text": return (.staticText, nil)
+        case "separator": return (.splitter, nil)
+        case "toolbar": return (.toolbar, nil)
+        case "document": return (.group, .init(rawValue: "AXDocument"))
+        case "log": return (.group, .init(rawValue: "AXApplicationLog"))
+        case "status": return (.group, .init(rawValue: "AXApplicationStatus"))
+        case "alert": return (.group, .init(rawValue: "AXApplicationAlert"))
+        case "timer": return (.group, .init(rawValue: "AXApplicationTimer"))
+        case "note": return (.group, .init(rawValue: "AXDocumentNote"))
+        case "code": return (.group, .init(rawValue: "AXCodeStyleGroup"))
+        case "image": return (.image, nil)
+        case "terminal": return (.textArea, nil)
+        case "button": return pressed == nil ? (.button, nil) : (.checkBox, .toggle)
+        case "link": return (.link, nil)
+        case "checkbox": return (.checkBox, nil)
+        case "switch": return (.checkBox, .switch)
+        case "radio": return (.radioButton, nil)
+        case "radiogroup": return (.radioGroup, nil)
+        case "textbox", "searchbox":
+            if protected { return (.textField, .secureTextField) }
+            if role == "searchbox" { return (.textField, .searchField) }
+            return (multiline ? .textArea : .textField, nil)
+        case "combobox": return (isTextField ? .comboBox : .popUpButton, nil)
+        case "slider": return (.slider, nil)
+        case "spinbutton": return (.incrementor, nil)
+        case "progressbar": return (.progressIndicator, nil)
+        case "meter": return (.levelIndicator, nil)
+        case "scrollbar": return (.scrollBar, nil)
+        case "list", "listbox": return (.list, nil)
+        case "option": return (.staticText, nil)
+        case "menu": return (.menu, nil)
+        case "menubar": return (.menuBar, nil)
+        case "menuitem", "menuitemcheckbox", "menuitemradio": return (.menuItem, nil)
+        case "tablist": return (.tabGroup, nil)
+        case "tab": return (.radioButton, .tabButtonSubrole)
+        case "tree": return (.outline, nil)
+        case "treeitem": return (.row, .outlineRow)
+        case "table", "grid": return (.table, nil)
+        case "row": return (.row, .tableRow)
+        case "cell", "gridcell", "columnheader", "rowheader": return (.cell, nil)
+        case "dialog": return (.group, .init(rawValue: "AXApplicationDialog"))
+        case "alertdialog": return (.group, .init(rawValue: "AXApplicationAlertDialog"))
+        case "tooltip": return (.group, .init(rawValue: "AXUserInterfaceTooltip"))
+        default: return (.group, nil)
+        }
+    }
+
+    /// Whether the platform reads this from its value rather than its label.
+    private var readsValue: Bool {
+        role == "text" || role == "option" || liveness != .off
+    }
+
+    var platformLabel: String? {
+        value == nil && readsValue ? nil : label
+    }
+
+    /// The value as text, for roles that have one.
+    var platformText: String? {
+        protected ? nil : value ?? (readsValue ? label : nil)
+    }
+
+    var platformValue: Any? {
+        if let checked {
+            switch checked {
+            case .off: return NSNumber(value: 0)
+            case .on: return NSNumber(value: 1)
+            case .mixed: return NSNumber(value: 2)
+            }
+        }
+        if let pressed { return NSNumber(value: pressed ? 1 : 0) }
+        // Tabs are radio buttons on this platform, so being selected is
+        // their value.
+        if role == "tab" { return NSNumber(value: selected == true ? 1 : 0) }
+        if role == "heading", let level { return NSNumber(value: level) }
+        if let num { return NSNumber(value: num) }
+        return platformText ?? (isTextField ? "" : nil)
+    }
+
+    /// The description, with the position in lists that are only partly
+    /// there. The platform counts whole lists itself.
+    var help: String? {
+        var parts = [description].compactMap { $0 }
+        if let pos, let size { parts.append("\(pos) of \(size)") }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+}
+
+/// Offsets in programs' text count code points, and the platform's count
+/// UTF-16 code units.
+enum SemanticText {
+    static func utf16Offset(_ scalars: Int, in text: String) -> Int {
+        text.unicodeScalars.prefix(max(scalars, 0)).reduce(0) { $0 + UTF16.width($1) }
+    }
+
+    static func scalarOffset(_ utf16: Int, in text: String) -> Int {
+        var left = utf16
+        var count = 0
+        for scalar in text.unicodeScalars {
+            left -= UTF16.width(scalar)
+            if left < 0 { break }
+            count += 1
+        }
+        return count
+    }
+
+    /// The lines of the text, each with the newline that ends it.
+    static func lines(_ text: String) -> [NSRange] {
+        let ns = text as NSString
+        var lines: [NSRange] = []
+        var start = 0
+        while true {
+            let newline = ns.range(of: "\n", range: NSRange(location: start, length: ns.length - start))
+            guard newline.location != NSNotFound else { break }
+            lines.append(NSRange(location: start, length: NSMaxRange(newline) - start))
+            start = NSMaxRange(newline)
+        }
+        lines.append(NSRange(location: start, length: ns.length - start))
+        return lines
+    }
+
+    static func line(at offset: Int, in text: String) -> Int {
+        let lines = lines(text)
+        return lines.firstIndex { offset < NSMaxRange($0) } ?? lines.count - 1
+    }
+}
+
+/// Decides when to say that a node the user is at has a new name. Such a node
+/// keeps its element, so nothing makes the platform read it again.
+struct SemanticRenames {
+    /// What a screen reader says about a node, apart from its state.
+    struct Text: Equatable {
+        let role: String
+        let name: String
+        let value: String?
+        let help: String?
+
+        /// The name, and what else is new along with it.
+        func news(since old: Text) -> String {
+            [name, value == old.value ? nil : value, help == old.help ? nil : help]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+        }
+    }
+
+    /// Lets VoiceOver begin on a focused element first, as with dialogs, and
+    /// lets an update that comes in parts arrive.
+    static let delay: TimeInterval = 0.15
+    /// The least time between two, after a key press and without one. Names that
+    /// change by themselves, such as a percentage, would never stop talking.
+    static let gapAfterKey: TimeInterval = 0.5
+    static let gap: TimeInterval = 5
+
+    private var known: [UInt32: Text] = [:]
+    private var saidAt = -TimeInterval.infinity
+    private var due: TimeInterval?
+
+    /// Takes the nodes the user is at now, and returns how long to wait before
+    /// calling `say`, if there's something new to wait for.
+    mutating func update(_ nodes: [UInt32: Text], now: TimeInterval, keyAt: TimeInterval) -> TimeInterval? {
+        // The user went elsewhere, so what was said before is over.
+        if known.keys.allSatisfy({ nodes[$0] == nil }) { saidAt = -.infinity }
+        // The platform reads a node when the user gets to it.
+        known = nodes.reduce(into: [:]) { result, node in
+            let old = known[node.key]
+            result[node.key] = old?.role == node.value.role ? old : node.value
+        }
+        guard nodes.contains(where: { known[$0.key]?.name != $0.value.name }) else { return nil }
+        let next = max(now + Self.delay, saidAt + (keyAt > saidAt ? Self.gapAfterKey : Self.gap))
+        // A key press can bring it forward, and then the later call does nothing.
+        if let due, due <= next { return nil }
+        due = next
+        return next - now
+    }
+
+    /// What to say, given what the nodes say by now.
+    mutating func say(_ nodes: [UInt32: Text], now: TimeInterval) -> [String] {
+        // Timers may be a little early.
+        guard let due, now >= due - 0.01 else { return [] }
+        self.due = nil
+        var said: [String] = []
+        for (id, text) in nodes.sorted(by: { $0.key < $1.key }) {
+            guard let old = known[id], old.role == text.role, old.name != text.name else { continue }
+            known[id] = text
+            let news = text.news(since: old)
+            if !news.isEmpty { said.append(news) }
+        }
+        if !said.isEmpty { saidAt = now }
+        return said
+    }
+}
+
+/// What a presenter needs from the text view it works for.
+@objc(iTermSemanticTreePresenterDelegate)
+protocol SemanticTreePresenterDelegate: AnyObject {
+    /// Where some cells are, in the view's coordinates. The row counts from the
+    /// top of the screen, not of the scrollback buffer.
+    func semanticTreeFrame(column: Int, row: Int, columns: Int, rows: Int) -> NSRect
+    /// Where the whole screen is, without the scrollback buffer.
+    func semanticTreeScreenFrame() -> NSRect
+    /// Says whether there's anyone to send trees to.
+    func semanticTreeSetWanted(_ wanted: Bool)
+    func semanticTreePerformAction(_ action: String, data: [String: Any], onNode node: UInt32)
+}
+
+/// Presents a program's OSC 508 tree to assistive technology, in place of or
+/// beside the text of the session it runs in.
+@objc(iTermSemanticTreePresenter)
+class SemanticTreePresenter: NSObject {
+    typealias View = NSView & SemanticTreePresenterDelegate
+
+    private(set) weak var view: View?
+    /// Nil when the program has no tree.
+    private(set) var snapshot: SemanticTreeSnapshot?
+    private var latest: SemanticTreeSnapshot?
+    private var announcements: [SemanticTreeAnnouncement] = []
+    private var elements: [UInt32: SemanticTreeElement] = [:]
+    /// The nodes that aren't hidden, and aren't inside one that is.
+    private var shown: Set<UInt32> = []
+    private var refreshing = false
+    private var queried = false
+    private var voiceOverObserver: NSKeyValueObservation?
+
+    /// Where notifications go. Tests replace it.
+    var post: (Any, NSAccessibility.Notification, [NSAccessibility.NotificationUserInfoKey: Any]?) -> Void = {
+        NSAccessibility.post(element: $0, notification: $1, userInfo: $2)
+    }
+
+    /// Runs something after some seconds. Tests replace it, and the clocks.
+    var later: (TimeInterval, @escaping () -> Void) -> Void = {
+        DispatchQueue.main.asyncAfter(deadline: .now() + $0, execute: $1)
+    }
+    var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    /// How long ago a key was pressed. VoiceOver's own keys count too.
+    var sinceKey: () -> TimeInterval = {
+        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+    }
+
+    private var renames = SemanticRenames()
+
+    @objc init(view: View) {
+        self.view = view
+        super.init()
+    }
+
+    /// Ask for trees for as long as VoiceOver is on.
+    @objc func start() {
+        guard voiceOverObserver == nil else { return }
+        voiceOverObserver = NSWorkspace.shared.observe(\.isVoiceOverEnabled, options: [.initial]) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.updateWanted() }
+        }
+    }
+
+    /// Something other than VoiceOver may want trees too, and the only sign of
+    /// it is that it asks what's in the session. Nothing says when it's done.
+    @objc func noteQuery() {
+        guard !queried else { return }
+        queried = true
+        updateWanted()
+    }
+
+    private func updateWanted() {
+        view?.semanticTreeSetWanted(queried || NSWorkspace.shared.isVoiceOverEnabled)
+    }
+
+    // MARK: Contents
+
+    /// Nil when there's no tree to present.
+    private var tree: SemanticTree? { snapshot?.tree }
+
+    @objc var root: SemanticTreeElement? {
+        tree.flatMap { elements[$0.root] }
+    }
+
+    /// Whether the tree stands in for the session's text.
+    @objc var replacesText: Bool {
+        tree?.replacesText ?? false
+    }
+
+    /// The node the user is at.
+    @objc var focused: SemanticTreeElement? {
+        guard let tree, var element = elements[tree.focus] else { return nil }
+        guard shown.contains(element.node.id) else {
+            // A hidden node can't have the focus, so it goes to the nearest
+            // one around it that's shown.
+            while !shown.contains(element.node.id) {
+                guard element.node.id != tree.root, let parent = element.parentID.flatMap({ elements[$0] })
+                else { return nil }
+                element = parent
+            }
+            return element
+        }
+        // A list that keeps the focus itself says which item is current. With
+        // a text field it's the field that the user is typing in.
+        if !element.node.isTextField, let active = element.node.active, shown.contains(active), let item = elements[active] {
+            return item
+        }
+        return element
+    }
+
+    func element(_ id: UInt32) -> SemanticTreeElement? {
+        elements[id]
+    }
+
+    /// The item that's current while the user types in a text field, such as
+    /// the selected result of a search.
+    func activeItem(of node: SemanticTree.Node) -> SemanticTreeElement? {
+        guard node.isTextField, let active = node.active, shown.contains(active) else { return nil }
+        return elements[active]
+    }
+
+    func children(of node: SemanticTree.Node) -> [SemanticTreeElement] {
+        node.children.compactMap { elements[$0] }.filter { !$0.node.hidden }
+    }
+
+    /// The dialogs that an element is in, innermost first.
+    private func dialogs(around element: SemanticTreeElement?) -> [SemanticTreeElement] {
+        var found: [SemanticTreeElement] = []
+        var next = element
+        while let element = next {
+            if element.node.isDialog { found.append(element) }
+            next = element.node.id == tree?.root ? nil : element.parentID.flatMap { elements[$0] }
+        }
+        return found
+    }
+
+    private func texts(_ ids: [UInt32]) -> String {
+        ids.compactMap { elements[$0]?.node }.map { text(of: $0) }.filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    private func name(of node: SemanticTree.Node) -> String {
+        node.label ?? texts(node.labelledBy)
+    }
+
+    /// The text of the nodes that name one that has no name of its own (§7.7).
+    /// They can be hidden.
+    func labelFromOthers(of node: SemanticTree.Node) -> String? {
+        node.label == nil && !node.labelledBy.isEmpty ? texts(node.labelledBy) : nil
+    }
+
+    func descriptionFromOthers(of node: SemanticTree.Node) -> String? {
+        node.description == nil && !node.describedBy.isEmpty ? texts(node.describedBy) : nil
+    }
+
+    /// What to say about a dialog when the focus moves into it. Browsers have
+    /// VoiceOver say the same, in the same order.
+    private func introduction(of dialog: SemanticTree.Node) -> String {
+        var parts = [name(of: dialog)]
+        if dialog.role == "alertdialog" { parts.append(dialog.description ?? texts(dialog.describedBy)) }
+        parts.append(NSAccessibility.Role.window.description(with: .dialog) ?? "dialog")
+        return parts.filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    /// Whether what the user types goes to the session.
+    var sessionIsFocused: Bool {
+        guard let view, let window = view.window else { return false }
+        return NSApp.isActive && window.isKeyWindow && window.firstResponder === view
+    }
+
+    /// The part of the screen a node covers.
+    func frame(of node: SemanticTree.Node) -> NSRect {
+        guard let view, let window = view.window else { return .zero }
+        let rect = localFrame(of: node)
+        return window.convertToScreen(view.convert(rect, to: nil))
+    }
+
+    private func localFrame(of node: SemanticTree.Node) -> NSRect {
+        guard let view, let snapshot, let tree else { return .zero }
+        if let bounds = node.bounds {
+            // Bounds of an inline program count from the top of what it draws.
+            let top = tree.region.map { snapshot.cursorRow - $0.cursor } ?? 0
+            let frame = view.semanticTreeFrame(column: bounds.col, row: bounds.row + top, columns: bounds.cols, rows: bounds.rows)
+            let screen = view.semanticTreeScreenFrame()
+            let visible = frame.intersection(screen)
+            // Nothing of it is on the screen, so it's a point on the nearest edge.
+            guard visible.isNull else { return visible }
+            return NSRect(x: min(max(frame.minX, screen.minX), screen.maxX),
+                          y: min(max(frame.minY, screen.minY), screen.maxY), width: 0, height: 0)
+        }
+        let frames = children(of: node).filter { $0.node.bounds != nil }.map { localFrame(of: $0.node) }
+        guard let first = frames.first else { return view.semanticTreeScreenFrame() }
+        return frames.dropFirst().reduce(first) { $0.union($1) }
+    }
+
+    /// The smallest node at a point on the screen.
+    @objc(hitTest:)
+    func hitTest(_ point: NSPoint) -> SemanticTreeElement? {
+        guard var element = root else { return nil }
+        while let child = children(of: element.node).last(where: {
+            $0.node.bounds != nil && frame(of: $0.node).contains(point)
+        }) {
+            element = child
+        }
+        return element
+    }
+
+    // MARK: Actions
+
+    func accepts(_ name: String, _ node: SemanticTree.Node) -> Bool {
+        guard let snapshot, !node.disabled else { return false }
+        let text = name == "set_value" || name == "set_selection"
+        return (text ? snapshot.acceptsTextActions : snapshot.acceptsNumericActions) && node.actions.contains(name)
+    }
+
+    @discardableResult
+    func perform(_ name: String, _ data: [String: Any] = [:], on node: SemanticTree.Node) -> Bool {
+        guard let view, tree != nil else { return false }
+        view.semanticTreePerformAction(name, data: data, onNode: node.id)
+        return true
+    }
+
+    // MARK: Updates
+
+    /// The tree changed, or there's something to announce. Programs can update
+    /// far more often than anyone can listen, so this only looks at the latest
+    /// tree once per pass of the run loop.
+    @objc(updateWithSnapshot:announcements:)
+    func update(_ snapshot: SemanticTreeSnapshot, announcements: [SemanticTreeAnnouncement]) {
+        latest = snapshot.tree == nil ? nil : snapshot
+        self.announcements += announcements
+        guard !refreshing else { return }
+        refreshing = true
+        DispatchQueue.main.async { [weak self] in
+            self?.refreshing = false
+            self?.refresh()
+        }
+    }
+
+    func refresh() {
+        let old = snapshot
+        let oldElements = elements
+        let oldShown = shown
+        let oldFocus = focused
+        let oldDialogs = dialogs(around: oldFocus)
+        let oldItem = oldFocus.flatMap { activeItem(of: $0.node) }
+        let oldNodes = elements.mapValues { $0.node }
+        let oldText = liveText()
+
+        snapshot = latest
+
+        elements = [:]
+        for node in (tree?.nodes ?? [:]).values {
+            // Programs may give an id to a different control once the old one
+            // has gone, which is a new element as far as the platform knows.
+            if let element = oldElements[node.id], element.node.role == node.role {
+                element.node = node
+                elements[node.id] = element
+            } else {
+                elements[node.id] = SemanticTreeElement(presenter: self, node: node)
+            }
+        }
+        for element in elements.values {
+            for child in element.node.children {
+                elements[child]?.parentID = element.node.id
+            }
+        }
+        shown = []
+        var visit = tree.map { [$0.root] } ?? []
+        while let id = visit.popLast() {
+            guard let node = elements[id]?.node, !node.hidden else { continue }
+            shown.insert(id)
+            visit += node.children
+        }
+
+        notify(
+            old: old, oldElements: oldElements, oldNodes: oldNodes, oldShown: oldShown,
+            oldFocus: oldFocus, oldItem: oldItem
+        )
+        introduceDialog(oldDialogs: oldDialogs)
+        announceRenames()
+        announceChanges(from: old == nil ? nil : oldText)
+        announceRequests()
+    }
+
+    private func notify(
+        old: SemanticTreeSnapshot?,
+        oldElements: [UInt32: SemanticTreeElement],
+        oldNodes: [UInt32: SemanticTree.Node],
+        oldShown: Set<UInt32>,
+        oldFocus: SemanticTreeElement?,
+        oldItem: SemanticTreeElement?
+    ) {
+        guard let view, old != nil || snapshot != nil else { return }
+
+        let nodes = elements.mapValues { $0.node }
+        var layoutChanged = old == nil || snapshot == nil || shown != oldShown
+        for (id, element) in oldElements where elements[id] !== element {
+            post(element, .uiElementDestroyed, nil)
+            layoutChanged = true
+        }
+        for (id, element) in elements {
+            guard let before = oldNodes[id], oldElements[id] === element else {
+                layoutChanged = true
+                continue
+            }
+            let now = element.node
+            if before.children != now.children { layoutChanged = true }
+            if before.platformLabel != now.platformLabel { post(element, .titleChanged, nil) }
+            if !isEqual(before.platformValue, now.platformValue) { post(element, .valueChanged, nil) }
+            if before.sel != now.sel, now.isTextField || now.sel != nil { post(element, .selectedTextChanged, nil) }
+            if before.expanded != now.expanded, let expanded = now.expanded, now.role == "treeitem" || now.role == "row" {
+                post(element, expanded ? .rowExpanded : .rowCollapsed, nil)
+            }
+            if selection(of: before, in: oldNodes) != selection(of: now, in: nodes) {
+                post(element, element.hasRows ? .selectedRowsChanged : .selectedChildrenChanged, nil)
+            }
+        }
+        if layoutChanged { post(view, .layoutChanged, nil) }
+
+        let focus = focused
+        if focus !== oldFocus, sessionIsFocused {
+            post(focus ?? view, .focusedUIElementChanged, nil)
+        }
+        // The focus stays in the field, where the user is typing, so this is
+        // how browsers say that another item is current.
+        if let focus, let item = activeItem(of: focus.node), item !== oldItem, sessionIsFocused {
+            post(focus, .selectedChildrenChanged, nil)
+        }
+    }
+
+    private func isEqual(_ a: Any?, _ b: Any?) -> Bool {
+        (a as? NSObject) == (b as? NSObject)
+    }
+
+    private func selection(
+        of node: SemanticTree.Node,
+        in nodes: [UInt32: SemanticTree.Node]
+    ) -> [UInt32] {
+        node.children.filter { nodes[$0]?.selected == true }
+    }
+
+    // MARK: Announcements
+
+    /// Nothing says by itself that the focus is now in a dialog, only that it's
+    /// on one of its buttons. If the dialog has the focus itself, that says it.
+    private func introduceDialog(oldDialogs: [SemanticTreeElement]) {
+        guard let focus = focused, !focus.node.isDialog, let dialog = dialogs(around: focus).first,
+              !oldDialogs.contains(where: { $0 === dialog })
+        else { return }
+        // VoiceOver cuts off an announcement when it starts on the element that
+        // has the focus. One that comes once it has started waits its turn. After
+        // 300 ms it sometimes says nothing.
+        later(0.15) { [weak self, weak dialog] in
+            guard let self, let dialog, dialogs(around: focused).first === dialog else { return }
+            announce(introduction(of: dialog.node), assertive: false)
+        }
+    }
+
+    /// What the nodes that the user is at say: the focused one, and the current
+    /// item of a text field. Live regions are announced anyway.
+    private func textsAtUser() -> [UInt32: SemanticRenames.Text] {
+        guard let focus = focused else { return [:] }
+        var texts: [UInt32: SemanticRenames.Text] = [:]
+        for element in [focus, activeItem(of: focus.node)].compactMap({ $0 }) where !isLive(element) {
+            let node = element.node
+            texts[node.id] = .init(
+                role: node.role, name: name(of: node),
+                value: node.isTextField || node.protected || node.num != nil ? nil : node.value, help: node.help)
+        }
+        return texts
+    }
+
+    private func isLive(_ element: SemanticTreeElement) -> Bool {
+        var next: SemanticTreeElement? = element
+        while let element = next {
+            if element.node.liveness != .off { return true }
+            next = element.node.id == tree?.root ? nil : element.parentID.flatMap { elements[$0] }
+        }
+        return false
+    }
+
+    /// Say so when a node that the user is at gets another name. The platform
+    /// is told, but VoiceOver keeps quiet about it.
+    private func announceRenames() {
+        let time = now()
+        guard let wait = renames.update(textsAtUser(), now: time, keyAt: time - sinceKey()) else { return }
+        later(wait) { [weak self] in
+            guard let self else { return }
+            for text in renames.say(textsAtUser(), now: now()) { announce(text, assertive: false) }
+        }
+    }
+
+    /// What each live region says.
+    private func liveText() -> [UInt32: String] {
+        elements.compactMapValues { element in
+            guard element.node.liveness != .off, shown.contains(element.node.id) else { return nil }
+            return text(of: element.node)
+        }
+    }
+
+    private func text(of node: SemanticTree.Node) -> String {
+        let own = [node.label, node.protected ? nil : node.value].compactMap { $0 }
+        return (own + children(of: node).map { text(of: $0.node) })
+            .filter { !$0.isEmpty }
+            .joined(separator: ", ")
+    }
+
+    /// Announce live regions that say something new. What was already there
+    /// when the program appeared isn't news, unless it's an alert.
+    private func announceChanges(from old: [UInt32: String]?) {
+        for (id, text) in liveText().sorted(by: { $0.key < $1.key }) where !text.isEmpty {
+            let assertive = elements[id]?.node.liveness == .assertive
+            if let old { if old[id] == text { continue } } else if !assertive { continue }
+            announce(text, assertive: assertive)
+        }
+    }
+
+    private func announceRequests() {
+        let announcements = announcements
+        self.announcements = []
+        for announcement in announcements {
+            announce(announcement.text, assertive: announcement.assertive)
+        }
+    }
+
+    /// Only the session in use gets to speak.
+    private func announce(_ text: String, assertive: Bool) {
+        guard sessionIsFocused, let window = view?.window else { return }
+        let priority: NSAccessibilityPriorityLevel = assertive ? .high : .medium
+        post(window, .announcementRequested, [.announcement: text, .priority: priority.rawValue])
+    }
+}
+
+/// Notices when another program gets the terminal, which ends the session of
+/// the one before even if it crashed without a word (§6.5).
+@objc(iTermSemanticTreeProcessWatcher)
+class SemanticTreeProcessWatcher: NSObject {
+    static let interval: TimeInterval = 1
+
+    private let foregroundProcessGroup: () -> pid_t
+    private let ended: (Int) -> Void
+    private var sessionID = 0
+    private var group: pid_t = -1
+    private var timer: Timer?
+
+    /// `foregroundProcessGroup` returns 0 or less if it can't tell.
+    @objc init(foregroundProcessGroup: @escaping () -> pid_t, ended: @escaping (Int) -> Void) {
+        self.foregroundProcessGroup = foregroundProcessGroup
+        self.ended = ended
+        super.init()
+    }
+
+    /// Takes the number of the session there is now, or 0 for none.
+    @objc(watchSessionWithID:)
+    func watch(_ sessionID: Int) {
+        guard sessionID != self.sessionID else { return }
+        self.sessionID = sessionID
+        timer?.invalidate()
+        timer = nil
+        guard sessionID != 0 else { return }
+        group = foregroundProcessGroup()
+        guard group > 0 else { return }
+        timer = .scheduledTimer(withTimeInterval: Self.interval, repeats: true) { [weak self] timer in
+            guard let self else { return timer.invalidate() }
+            check()
+        }
+    }
+
+    private func check() {
+        let now = foregroundProcessGroup()
+        guard now > 0, now != group else { return }
+        programDidExit()
+    }
+
+    @objc func programDidExit() {
+        timer?.invalidate()
+        timer = nil
+        if sessionID != 0 { ended(sessionID) }
+    }
+
+    deinit {
+        timer?.invalidate()
+    }
+}

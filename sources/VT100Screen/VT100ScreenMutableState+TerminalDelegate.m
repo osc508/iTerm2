@@ -2034,6 +2034,8 @@ typedef struct {
         [self.unconditionalTemporaryDoubleBuffer startExplicitly];
     } else {
         [self.unconditionalTemporaryDoubleBuffer resetExplicitly];
+        // The trees that came with the frame go along with it.
+        [_semanticTreeSession flush];
     }
 }
 
@@ -4784,6 +4786,24 @@ willExecuteToken:(VT100Token *)token
     _programStatusBatchSideEffectSerial = serialAfter;
 }
 
+- (void)terminalDidReceiveSemanticTree:(NSString *)content {
+    [_semanticTreeSession receive:content
+                             hold:self.terminal.synchronizedUpdates
+                        cursorRow:self.currentGrid.cursorY];
+}
+
+- (void)terminalSetSemanticTreeMode:(int)mode to:(BOOL)on {
+    [_semanticTreeSession setMode:mode on:on alternateScreen:[self terminalIsShowingAltBuffer]];
+}
+
+- (BOOL)terminalSemanticTreeModeIsSet:(int)mode {
+    return [_semanticTreeSession modeIsSet:mode];
+}
+
+- (void)terminalEndSemanticTreeSession {
+    [_semanticTreeSession end];
+}
+
 - (void)terminalSetTabStatus:(VT100TabStatusUpdate *)status {
     DLog(@"begin %@", status);
     [self addDeferredSideEffect:^(id<VT100ScreenDelegate> delegate) {
@@ -4800,3 +4820,42 @@ willExecuteToken:(VT100Token *)token
 
 @end
 
+@implementation VT100ScreenMutableState(SemanticTree)
+
+- (void)createSemanticTreeSession {
+    __weak __typeof(self) weakSelf = self;
+    _semanticTreeSession = [[iTermSemanticTreeSession alloc] init];
+    _semanticTreeSession.send = ^(NSData *data) {
+        [weakSelf terminalSendReport:data];
+    };
+    _semanticTreeSession.changed = ^(iTermSemanticTreeSnapshot *snapshot, NSArray<iTermSemanticTreeAnnouncement *> *announcements) {
+        [weakSelf addSideEffect:^(id<VT100ScreenDelegate> delegate) {
+            if ([delegate respondsToSelector:@selector(screenSemanticTreeDidChange:announcements:)]) {
+                [delegate screenSemanticTreeDidChange:snapshot announcements:announcements];
+            }
+        } name:@"semantic tree"];
+    };
+    dispatch_queue_t queue = _queue;
+    _semanticTreeSession.schedule = ^(NSTimeInterval delay) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), queue, ^{
+            __strong __typeof(self) strongSelf = weakSelf;
+            if (strongSelf) {
+                [strongSelf->_semanticTreeSession poll];
+            }
+        });
+    };
+}
+
+- (void)setSemanticTreeWanted:(BOOL)wanted {
+    [_semanticTreeSession setWanted:wanted];
+}
+
+- (void)performSemanticTreeAction:(NSString *)action data:(NSDictionary<NSString *, id> *)data onNode:(uint32_t)node {
+    [_semanticTreeSession performAction:action data:data onNode:node];
+}
+
+- (void)endSemanticTreeSessionWithID:(NSInteger)sessionID {
+    [_semanticTreeSession endSessionWithID:sessionID];
+}
+
+@end

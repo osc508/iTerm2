@@ -119,6 +119,9 @@ const CGFloat PTYTextViewMarginClickGraceWidth = 2.0;
 
 @end
 
+@interface PTYTextView(SemanticTreePresenterDelegate)<iTermSemanticTreePresenterDelegate>
+@end
+
 @interface PTYTextView(PointerDelegate)<PointerControllerDelegate>
 @end
 
@@ -192,6 +195,7 @@ const CGFloat PTYTextViewMarginClickGraceWidth = 2.0;
     BOOL _showStripesWhenBroadcastingInput;
 
     iTermTextViewAccessibilityHelper *_accessibilityHelper;
+    iTermSemanticTreePresenter *_semanticTree;
     iTermBadgeLabel *_badgeLabel;
 
     NSMutableArray<iTermHighlightedRow *> *_highlightedRows;
@@ -344,6 +348,7 @@ const CGFloat PTYTextViewMarginClickGraceWidth = 2.0;
 
         _accessibilityHelper = [[iTermTextViewAccessibilityHelper alloc] init];
         _accessibilityHelper.delegate = self;
+        _semanticTree = [[iTermSemanticTreePresenter alloc] initWithView:self];
 
         _badgeLabel = [[iTermBadgeLabel alloc] init];
         _badgeLabel.delegate = self;
@@ -413,6 +418,7 @@ const CGFloat PTYTextViewMarginClickGraceWidth = 2.0;
     _drawingHelper.delegate = nil;
     [_drawingHelper release];
     [_accessibilityHelper release];
+    [_semanticTree release];
     [_lastAccessibilityCursorLineLocatedString release];
     [_accessibilityPendingOutputStartAbsY release];
     [_accessibilityPendingOutputCursorLineString release];
@@ -1172,6 +1178,7 @@ const CGFloat PTYTextViewMarginClickGraceWidth = 2.0;
 }
 
 - (void)viewDidMoveToWindow {
+    [_semanticTree start];
     DLog(@"View %@ did move to window %@\n%@", self, self.window, [NSThread callStackSymbols]);
     // If you change tabs while dragging you never get a mouseUp. Issue 8350.
     [_selection endLiveSelection];
@@ -3300,6 +3307,11 @@ placeholderLinesOfHiddenScreen:[self.dataSource kittyPlaceholderLinesOfHiddenScr
 
 - (void)accessibilityAnnounceNewOutputAfterSettle {
     AccLog(@"accessibilityAnnounceNewOutputAfterSettle called, pendingStartAbsY=%@", _accessibilityPendingOutputStartAbsY);
+    if (_semanticTree.replacesText) {
+        // A program drew its interface and then described it.
+        [self accessibilityForgetText];
+        return;
+    }
     if (!_accessibilityPendingOutputStartAbsY) {
         return;
     }
@@ -3372,8 +3384,25 @@ placeholderLinesOfHiddenScreen:[self.dataSource kittyPlaceholderLinesOfHiddenScr
     NSAccessibilityPostNotification(self, NSAccessibilitySelectedTextChangedNotification);
 }
 
+// Say nothing about text that has changed, and start afresh with whatever is there next.
+- (void)accessibilityForgetText {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                             selector:@selector(accessibilityAnnounceNewOutputAfterSettle)
+                                               object:nil];
+    [self accessibilityClearPendingOutputState];
+    _accessibilityPreviousRefreshAbsY = 0;
+    _lastAccessibiltyAbsoluteCursorY = 0;
+    [_lastAccessibilityCursorLineLocatedString release];
+    _lastAccessibilityCursorLineLocatedString = nil;
+}
+
 // Update accessibility, to be called periodically.
 - (void)refreshAccessibility {
+    if (_semanticTree.replacesText) {
+        // The program says what is on the screen, so changes to its text are not news.
+        [self accessibilityForgetText];
+        return;
+    }
     const long long absCursorY = ([_dataSource cursorY] - 1 +
                                   [_dataSource numberOfScrollbackLines] +
                                   [_dataSource totalScrollbackOverflow]);
@@ -7395,8 +7424,66 @@ extendResultsAcrossSoftBoundaries:(BOOL)extendResultsAcrossSoftBoundaries {
         [[NSWorkspace sharedWorkspace] isVoiceOverEnabled]) {
         return NO;
     }
+    if (_semanticTree.replacesText && [PTYTextView accessibilitySelectorIsAboutText:selector]) {
+        return NO;
+    }
     return [super isAccessibilitySelectorAllowed:selector];
 }
+
++ (BOOL)accessibilitySelectorIsAboutText:(SEL)selector {
+    return (selector == @selector(accessibilityValue) ||
+            selector == @selector(setAccessibilityValue:) ||
+            selector == @selector(accessibilityNumberOfCharacters) ||
+            selector == @selector(accessibilitySelectedText) ||
+            selector == @selector(accessibilitySelectedTextRange) ||
+            selector == @selector(setAccessibilitySelectedTextRange:) ||
+            selector == @selector(accessibilitySelectedTextRanges) ||
+            selector == @selector(accessibilityInsertionPointLineNumber) ||
+            selector == @selector(accessibilityVisibleCharacterRange) ||
+            selector == @selector(accessibilityLineForIndex:) ||
+            selector == @selector(accessibilityRangeForLine:) ||
+            selector == @selector(accessibilityStringForRange:) ||
+            selector == @selector(accessibilityRangeForPosition:) ||
+            selector == @selector(accessibilityRangeForIndex:) ||
+            selector == @selector(accessibilityFrameForRange:) ||
+            selector == @selector(accessibilityAttributedStringForRange:));
+}
+
+#pragma mark Semantic tree (OSC 508)
+
+- (iTermSemanticTreePresenter *)semanticTree {
+    return _semanticTree;
+}
+
+- (void)semanticTreeDidChange:(iTermSemanticTreeSnapshot *)snapshot
+                announcements:(NSArray<iTermSemanticTreeAnnouncement *> *)announcements {
+    [_semanticTree updateWithSnapshot:snapshot announcements:announcements];
+}
+
+- (NSArray *)accessibilityChildren {
+    [_semanticTree noteQuery];
+    id root = _semanticTree.root;
+    if (!root) {
+        return [super accessibilityChildren];
+    }
+    if (_semanticTree.replacesText) {
+        return @[ root ];
+    }
+    return [([super accessibilityChildren] ?: @[]) arrayByAddingObject:root];
+}
+
+- (id)accessibilityFocusedUIElement {
+    return _semanticTree.focused ?: [super accessibilityFocusedUIElement];
+}
+
+- (id)accessibilityHitTest:(NSPoint)point {
+    if (_semanticTree.replacesText) {
+        return [_semanticTree hitTest:point] ?: [super accessibilityHitTest:point];
+    }
+    return [super accessibilityHitTest:point];
+}
+
+#pragma mark Text
 
 - (NSInteger)accessibilityLineForIndex:(NSInteger)index {
     const NSInteger line = [_accessibilityHelper lineForIndex:index];
@@ -7451,12 +7538,18 @@ static NSString *iTermStringFromRange(NSRange range) {
 }
 
 - (NSAccessibilityRole)accessibilityRole {
+    if (_semanticTree.replacesText) {
+        return NSAccessibilityGroupRole;
+    }
     const NSAccessibilityRole role = [_accessibilityHelper role];
     AccLog(@"accessibilityRole -> %@", role);
     return role;
 }
 
 - (NSString *)accessibilityRoleDescription {
+    if (_semanticTree.replacesText) {
+        return NSAccessibilityRoleDescription(NSAccessibilityGroupRole, nil);
+    }
     NSString *const description = [_accessibilityHelper roleDescription];
     AccLog(@"accessibilityRoleDescription -> %@", description);
     return description;
@@ -7481,6 +7574,9 @@ static NSString *iTermStringFromRange(NSRange range) {
 }
 
 - (id)accessibilityValue {
+    if (_semanticTree.replacesText) {
+        return nil;
+    }
     NSString *value = [_accessibilityHelper allText];
     AccLog(@"accessibilityValue -> %@", value.it_sanitized);
     return value;
@@ -8894,6 +8990,38 @@ dragSemanticHistoryWithEvent:(NSEvent *)event
 
 - (BOOL)isRequestingSecureInput {
     return [self.delegate textViewPasswordInput];
+}
+
+@end
+
+@implementation PTYTextView(SemanticTreePresenterDelegate)
+
+- (NSRect)semanticTreeFrameWithColumn:(NSInteger)column
+                                  row:(NSInteger)row
+                              columns:(NSInteger)columns
+                                 rows:(NSInteger)rows {
+    return NSMakeRect([iTermPreferences sideMargins] + column * _charWidth,
+                      ([_dataSource numberOfScrollbackLines] + row) * _lineHeight,
+                      columns * _charWidth,
+                      rows * _lineHeight);
+}
+
+- (NSRect)semanticTreeScreenFrame {
+    return [self semanticTreeFrameWithColumn:0 row:0 columns:[_dataSource width] rows:[_dataSource height]];
+}
+
+- (void)semanticTreeSetWanted:(BOOL)wanted {
+    if ([self.delegate respondsToSelector:@selector(textViewSetSemanticTreeWanted:)]) {
+        [self.delegate textViewSetSemanticTreeWanted:wanted];
+    }
+}
+
+- (void)semanticTreePerformAction:(NSString *)action
+                             data:(NSDictionary<NSString *, id> *)data
+                           onNode:(uint32_t)node {
+    if ([self.delegate respondsToSelector:@selector(textViewPerformSemanticTreeAction:data:onNode:)]) {
+        [self.delegate textViewPerformSemanticTreeAction:action data:data onNode:node];
+    }
 }
 
 @end

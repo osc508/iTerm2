@@ -117,6 +117,8 @@ iTermTriggerScopeProvider> {
     // YES from when the program sends RIS until the reset clears the screen. tmux clears its
     // screen for RIS but not for resets iTerm2 starts itself.
     BOOL _resetIsForControlSequence;
+    // OSC 508. Mutation thread only.
+    iTermSemanticTreeSession *_semanticTreeSession;
 }
 
 @property (atomic) BOOL hadCommand;

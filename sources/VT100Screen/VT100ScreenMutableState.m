@@ -245,6 +245,7 @@ static BOOL sOSC7DisabledWarningShown;
         // Every scrollback line the alternate screen did not write is the main screen's, so only
         // the alternate screen's store records the lines its screen writes.
         _alternateKittyImageController.recordsScrollbackLinesItWrites = YES;
+        [self createSemanticTreeSession];
     }
     return self;
 }
@@ -3131,6 +3132,7 @@ void VT100ScreenEraseCell(screen_char_t *sct,
         [delegate screenScheduleRedrawSoon];
         [unpauser unpause];
     } name:@"show primary buffer"];
+    [_semanticTreeSession didLeaveAlternateScreen];
 }
 
 - (void)hideOnScreenNotesAndTruncateSpanners {
