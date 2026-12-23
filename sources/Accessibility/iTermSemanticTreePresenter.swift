@@ -515,7 +515,7 @@ class SemanticTreePresenter: NSObject {
         )
         introduceDialog(oldDialogs: oldDialogs)
         announceRenames()
-        announceChanges(from: old == nil ? nil : oldText)
+        announceChanges(from: old == nil ? nil : oldText, oldItem: oldItem)
         announceRequests()
     }
 
@@ -644,11 +644,22 @@ class SemanticTreePresenter: NSObject {
 
     /// Announce live regions that say something new. What was already there
     /// when the program appeared isn't news, unless it's an alert.
-    private func announceChanges(from old: [UInt32: String]?) {
+    private func announceChanges(from old: [UInt32: String]?, oldItem: SemanticTreeElement?) {
+        let item = focused.flatMap { activeItem(of: $0.node) }
+        let itemChanged = item != nil && item !== oldItem
         for (id, text) in liveText().sorted(by: { $0.key < $1.key }) where !text.isEmpty {
             let assertive = elements[id]?.node.liveness == .assertive
             if let old { if old[id] == text { continue } } else if !assertive { continue }
-            announce(text, assertive: assertive)
+            guard itemChanged, !assertive else {
+                announce(text, assertive: assertive)
+                continue
+            }
+            // A filter list has a new first result and a new count at once. If
+            // the count is announced right away, VoiceOver drops the result.
+            later(0.15) { [weak self] in
+                guard let self, liveText()[id] == text else { return }
+                announce(text, assertive: false)
+            }
         }
     }
 
