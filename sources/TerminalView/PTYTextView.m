@@ -3312,6 +3312,10 @@ placeholderLinesOfHiddenScreen:[self.dataSource kittyPlaceholderLinesOfHiddenScr
         [self accessibilityForgetText];
         return;
     }
+    if (_semanticTree.expectsFirstTree) {
+        [self performSelector:_cmd withObject:nil afterDelay:0.1];
+        return;
+    }
     if (!_accessibilityPendingOutputStartAbsY) {
         return;
     }
@@ -3401,6 +3405,12 @@ placeholderLinesOfHiddenScreen:[self.dataSource kittyPlaceholderLinesOfHiddenScr
     if (_semanticTree.replacesText) {
         // The program says what is on the screen, so changes to its text are not news.
         [self accessibilityForgetText];
+        return;
+    }
+    if (_semanticTree.expectsFirstTree) {
+        // Leave the state alone, so that this text is still new if no tree comes.
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:_cmd object:nil];
+        [self performSelector:_cmd withObject:nil afterDelay:0.1];
         return;
     }
     const long long absCursorY = ([_dataSource cursorY] - 1 +

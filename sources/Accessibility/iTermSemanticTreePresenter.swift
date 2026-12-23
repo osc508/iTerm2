@@ -309,6 +309,17 @@ class SemanticTreePresenter: NSObject {
         tree?.replacesText ?? false
     }
 
+    private var sessionID = 0
+    private var sessionStartedAt: TimeInterval = 0
+    private static let firstTreeWait: TimeInterval = 1
+
+    /// Whether a program has just said it has a tree and will probably send it
+    /// soon. It draws its interface first, and that text may not be news.
+    @objc var expectsFirstTree: Bool {
+        sessionID != 0 && latest == nil && NSWorkspace.shared.isVoiceOverEnabled &&
+            ProcessInfo.processInfo.systemUptime - sessionStartedAt < Self.firstTreeWait
+    }
+
     /// The node the user is at.
     @objc var focused: SemanticTreeElement? {
         guard let tree, var element = elements[tree.focus] else { return nil }
@@ -448,6 +459,10 @@ class SemanticTreePresenter: NSObject {
     /// tree once per pass of the run loop.
     @objc(updateWithSnapshot:announcements:)
     func update(_ snapshot: SemanticTreeSnapshot, announcements: [SemanticTreeAnnouncement]) {
+        if snapshot.sessionID != sessionID {
+            sessionID = snapshot.sessionID
+            sessionStartedAt = ProcessInfo.processInfo.systemUptime
+        }
         latest = snapshot.tree == nil ? nil : snapshot
         self.announcements += announcements
         guard !refreshing else { return }
