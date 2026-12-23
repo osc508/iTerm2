@@ -686,6 +686,20 @@ typedef NS_ENUM(NSUInteger, iTermUpdateBlockAction) {
 // A full reset removes every OSC 7501 record. Other resets leave them alone.
 - (void)terminalRemoveProgramStatusRecords;
 
+@optional
+
+// OSC 508, the Semantic Tree Protocol: programs describe their interface to
+// assistive technology. See https://osc508.github.io/spec/. `content` is what
+// comes after "508;".
+- (void)terminalDidReceiveSemanticTree:(NSString *)content;
+
+// DEC private modes 2508 to 2510 turn on a session and the actions it accepts.
+- (void)terminalSetSemanticTreeMode:(int)mode to:(BOOL)on;
+- (BOOL)terminalSemanticTreeModeIsSet:(int)mode;
+
+// A reset, or a prompt, shows that the program that had a session has gone.
+- (void)terminalEndSemanticTreeSession;
+
 @end
 
 NS_ASSUME_NONNULL_END

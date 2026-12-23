@@ -1,0 +1,282 @@
+//
+//  SemanticTreeTests.swift
+//  iTerm2 ModernTests
+//
+//  The Semantic Tree Protocol (OSC 508). Resources/SemanticTree has the
+//  examples that every implementation shares, copied from the tests folder of
+//  https://github.com/osc508/spec.
+//
+
+import XCTest
+@testable import iTerm2SharedARC
+
+@MainActor
+final class SemanticTreeTests: XCTestCase {
+    private final class Delegate: SpyingScreenDelegate {
+        var reports = ""
+        var snapshot: SemanticTreeSnapshot?
+        var announcements: [SemanticTreeAnnouncement] = []
+
+        override func screenSendReport(_ data: Data) {
+            reports += String(decoding: data, as: UTF8.self)
+        }
+
+        @objc(screenSemanticTreeDidChange:announcements:)
+        func semanticTreeDidChange(_ snapshot: SemanticTreeSnapshot, announcements: [SemanticTreeAnnouncement]) {
+            self.snapshot = snapshot
+            self.announcements += announcements
+        }
+    }
+
+    private let start = "\u{1b}[?2508h"
+
+    private func makeTerminal(wanted: Bool = true) -> (TerminalTestHarness, Delegate) {
+        let delegate = Delegate()
+        let harness = TerminalTestHarness(delegate: delegate)
+        harness.screen.performBlock(joinedThreads: { _, state, _ in state.setSemanticTreeWanted(wanted) })
+        return (harness, delegate)
+    }
+
+    private func send(_ text: String, to harness: TerminalTestHarness) {
+        harness.send(Array(text.utf8))
+        harness.sync()
+    }
+
+    private func update(_ json: String, full: Bool = true) -> String {
+        "\u{1b}]508;t=update\(full ? ":f=1" : "");\(Data(json.utf8).base64EncodedString())\u{1b}\\"
+    }
+
+    private var button: String {
+        update(#"{"full":true,"seq":1,"root":1,"focus":2,"name":"t","nodes":[{"id":1,"role":"group","children":[2]},"#
+               + #"{"id":2,"role":"button","label":"OK","actions":["click"]}]}"#)
+    }
+
+    private func examples(_ name: String) throws -> [[String: Any]] {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Resources/SemanticTree/\(name).json")
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+    }
+
+    func testSharedUpdates() throws {
+        for example in try examples("updates") {
+            let name = example["name"] as? String ?? ""
+            var tree: SemanticTree?
+            for before in example["before"] as? [String] ?? [] {
+                tree = try SemanticTree.applying(SemanticTree.decode(Data(before.utf8)), to: tree)
+            }
+            var result = "applied"
+            do {
+                let json = try XCTUnwrap(example["update"] as? String)
+                let new = try SemanticTree.applying(SemanticTree.decode(Data(json.utf8)), to: tree)
+                if let expected = example["expect"] {
+                    XCTAssertTrue(matches(expected, dict(new)), name)
+                }
+            } catch SemanticTreeError.incomplete {
+                result = "incomplete"
+            } catch {
+                result = "rejected"
+            }
+            XCTAssertEqual(result, example["result"] as? String, name)
+        }
+    }
+
+    /// These go through the real parser and screen.
+    func testSharedMessages() throws {
+        for example in try examples("messages") {
+            let name = example["name"] as? String ?? ""
+            let (harness, delegate) = makeTerminal()
+            send(start, to: harness)
+            for write in try XCTUnwrap(example["writes"] as? [[String: Any]]) {
+                let after = num(write["after"] ?? 0) ?? 0
+                if after > 0 { Thread.sleep(forTimeInterval: after / 1000) }
+                send(write["bytes"] as? String ?? "", to: harness)
+            }
+            let expected = try XCTUnwrap(example["expect"] as? [String: Any])
+            XCTAssertEqual(delegate.snapshot?.tree?.seq, num(expected["seq"] ?? 0).map { Int($0) }, name)
+            let announced = try XCTUnwrap(expected["announced"] as? [[String: Any]])
+            XCTAssertEqual(delegate.announcements.map(\.text), announced.compactMap { $0["text"] as? String }, name)
+            XCTAssertEqual(delegate.announcements.map(\.assertive), announced.map { $0["priority"] as? String == "assertive" }, name)
+        }
+    }
+
+    func testDetection() {
+        let (harness, delegate) = makeTerminal(wanted: false)
+        send("\u{1b}[?2508$p\u{1b}[c", to: harness)
+        XCTAssertTrue(delegate.reports.hasPrefix("\u{1b}[?2508;2$y"), delegate.reports.debugDescription)
+        delegate.reports = ""
+        send(start + "\u{1b}[?2508$p", to: harness)
+        XCTAssertEqual(delegate.reports, SemanticTreeSession.capabilities + "\u{1b}[?2508;1$y")
+    }
+
+    func testDemandWhenSomeoneStartsListening() {
+        let (harness, delegate) = makeTerminal(wanted: false)
+        send(start, to: harness)
+        delegate.reports = ""
+        harness.screen.performBlock(joinedThreads: { _, state, _ in state.setSemanticTreeWanted(true) })
+        harness.sync()
+        XCTAssertEqual(delegate.reports, "\u{1b}[?508;2y")
+    }
+
+    func testActions() {
+        let (harness, delegate) = makeTerminal()
+        send(start + "\u{1b}[?2509h" + button, to: harness)
+        delegate.reports = ""
+        harness.screen.performBlock(joinedThreads: { _, state, _ in
+            state.performSemanticTreeAction("click", data: [:], onNode: 2)
+            state.performSemanticTreeAction("click", data: [:], onNode: 1)
+            state.performSemanticTreeAction("dismiss", data: [:], onNode: 2)
+        })
+        harness.sync()
+        XCTAssertEqual(delegate.reports, "\u{1b}[?508;4;0;2;1y")
+    }
+
+    func testWhatEndsASession() {
+        for (name, bytes) in ["mode": "\u{1b}[?2508l", "RIS": "\u{1b}c", "DECSTR": "\u{1b}[!p",
+                              "prompt": "\u{1b}]133;A\u{7}", "command end": "\u{1b}]133;D;0\u{7}"] {
+            let (harness, delegate) = makeTerminal()
+            send(start + button, to: harness)
+            XCTAssertNotNil(delegate.snapshot?.tree, name)
+            send(bytes, to: harness)
+            XCTAssertNil(delegate.snapshot?.tree, name)
+            XCTAssertEqual(delegate.snapshot?.sessionID, 0, name)
+        }
+    }
+
+    func testLeavingTheAlternateScreen() {
+        let (harness, delegate) = makeTerminal()
+        send("\u{1b}[?1049h" + start + button, to: harness)
+        XCTAssertNotNil(delegate.snapshot?.tree)
+        send("\u{1b}[?1049l", to: harness)
+        XCTAssertNil(delegate.snapshot?.tree)
+        // A program that started on the main screen keeps its session.
+        send(start + button + "\u{1b}[?1049h\u{1b}[?1049l", to: harness)
+        XCTAssertNotNil(delegate.snapshot?.tree)
+    }
+
+    func testSynchronizedUpdate() {
+        let (harness, delegate) = makeTerminal()
+        send(start + "\u{1b}[?2026h" + button, to: harness)
+        XCTAssertNil(delegate.snapshot?.tree)
+        send("\u{1b}[?2026l", to: harness)
+        XCTAssertNotNil(delegate.snapshot?.tree)
+    }
+
+    func testNothingWithoutASession() {
+        let (harness, delegate) = makeTerminal()
+        send(button, to: harness)
+        XCTAssertNil(delegate.snapshot?.tree)
+        XCTAssertEqual(delegate.reports, "")
+    }
+
+    // MARK: Presenting
+
+    private final class View: NSView, SemanticTreePresenterDelegate {
+        func semanticTreeFrame(column: Int, row: Int, columns: Int, rows: Int) -> NSRect { .zero }
+        func semanticTreeScreenFrame() -> NSRect { .zero }
+        func semanticTreeSetWanted(_ wanted: Bool) {}
+        func semanticTreePerformAction(_ action: String, data: [String: Any], onNode node: UInt32) {}
+    }
+
+    /// A presenter with a clock that only `wait` moves.
+    private final class Stage {
+        let view = View()
+        let presenter: SemanticTreePresenter
+        private var time: TimeInterval = 100
+        private var due: [(TimeInterval, () -> Void)] = []
+
+        init() {
+            presenter = SemanticTreePresenter(view: view)
+            presenter.post = { _, _, _ in }
+            presenter.now = { [unowned self] in time }
+            presenter.later = { [unowned self] in due.append((time + $0, $1)) }
+        }
+
+        func show(_ label: String?, session: Int) throws {
+            let tree = try label.map {
+                try SemanticTree.applying(SemanticTree.decode(Data(
+                    #"{"full":true,"seq":1,"root":1,"focus":1,"name":"t","nodes":[{"id":1,"role":"button","label":"\#($0)"}]}"#.utf8)), to: nil)
+            }
+            presenter.update(SemanticTreeSnapshot(tree: tree, sessionID: session, acceptsNumericActions: true,
+                                                  acceptsTextActions: true, cursorRow: 0), announcements: [])
+            presenter.refresh()
+        }
+
+        func wait(_ seconds: TimeInterval) {
+            let end = time + seconds
+            while let next = due.indices.min(by: { due[$0].0 < due[$1].0 }), due[next].0 <= end {
+                let (at, work) = due.remove(at: next)
+                time = at
+                work()
+            }
+            time = end
+        }
+    }
+
+    func testNextProgramTakesOver() throws {
+        let stage = Stage()
+        try stage.show("One", session: 1)
+        let one = try XCTUnwrap(stage.presenter.root)
+        try stage.show(nil, session: 0)
+        stage.wait(0.2)
+        XCTAssertTrue(stage.presenter.root === one, "the raw screen isn't shown in between")
+        XCTAssertTrue(stage.presenter.lingers)
+        try stage.show("Two", session: 2)
+        let two = try XCTUnwrap(stage.presenter.root)
+        XCTAssertEqual(two.node.label, "Two")
+        XCTAssertFalse(two === one, "the same id in another program is another control")
+        XCTAssertFalse(stage.presenter.lingers)
+        stage.wait(2)
+        XCTAssertTrue(stage.presenter.root === two)
+    }
+
+    func testNoProgramTakesOver() throws {
+        let stage = Stage()
+        try stage.show("One", session: 1)
+        try stage.show(nil, session: 0)
+        stage.wait(0.4)
+        XCTAssertNil(stage.presenter.root)
+        XCTAssertFalse(stage.presenter.lingers)
+        XCTAssertFalse(stage.presenter.replacesText)
+    }
+
+    func testClearedTreeGoesAtOnce() throws {
+        let stage = Stage()
+        try stage.show("One", session: 1)
+        try stage.show(nil, session: 1)
+        XCTAssertNil(stage.presenter.root)
+    }
+}
+
+// MARK: - Comparing trees with JSON
+
+private func num(_ v: Any) -> Double? { (v as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.doubleValue } }
+private func b(_ v: Any?) -> Bool? { (v as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? $0.boolValue : nil } }
+private func dict(_ n: SemanticTree.Node) -> [String: Any] {
+    var d: [String: Any] = ["id": Int(n.id), "role": n.role, "children": n.children.map { Int($0) }, "actions": n.actions,
+        "custom_actions": n.customActions.map { ["id": $0.id, "label": $0.label] as [String: Any] },
+        "busy": n.busy, "disabled": n.disabled, "hidden": n.hidden, "required": n.required, "invalid": n.invalid, "protected": n.protected,
+        "multiline": n.multiline, "multiselectable": n.multiselectable, "readonly": n.readonly,
+        "labelled_by": n.labelledBy.map { Int($0) }, "described_by": n.describedBy.map { Int($0) }, "controls": n.controls.map { Int($0) }]
+    let o: [String: Any?] = ["label": n.label, "value": n.value, "description": n.description, "placeholder": n.placeholder, "selected": n.selected,
+        "checked": n.checked.map { $0 == .mixed ? "mixed" as Any : ($0 == .on) as Any }, "expanded": n.expanded, "pressed": n.pressed,
+        "num": n.num, "min": n.min, "max": n.max, "step": n.step, "pos": n.pos, "size": n.size, "level": n.level, "rows": n.rows, "cols": n.cols,
+        "row": n.row, "col": n.col, "live": n.live?.rawValue, "active": n.active.map { Int($0) }, "lang": n.lang,
+        "sel": n.sel.map { ["anchor": $0.anchor, "focus": $0.focus] }, "bounds": n.bounds.map { [$0.col, $0.row, $0.cols, $0.rows] }]
+    for (k, v) in o { if let v { d[k] = v } }
+    return d
+}
+private func dict(_ t: SemanticTree) -> [String: Any] {
+    var d: [String: Any] = ["name": t.name, "seq": t.seq, "root": Int(t.root), "focus": Int(t.focus), "presentation": t.replacesText ? "replace" : "supplement",
+        "nodes": Dictionary(uniqueKeysWithValues: t.nodes.map { (String($0.key), dict($0.value)) })]
+    if let r = t.region { d["region"] = ["rows": r.rows, "cursor": r.cursor] }
+    return d
+}
+private func matches(_ want: Any, _ got: Any?) -> Bool {
+    if want is NSNull { return got == nil || b(got) == false || (got as? [Any])?.isEmpty == true }
+    guard let got else { return b(want) == false || (want as? [Any])?.isEmpty == true }
+    if let w = want as? [String: Any] { guard let g = got as? [String: Any] else { return false }; return w.allSatisfy { matches($0.value, g[$0.key]) } }
+    if let w = want as? [Any] { guard let g = got as? [Any], g.count == w.count else { return false }; return zip(w, g).allSatisfy { matches($0, $1) } }
+    if let w = b(want) { return b(got) == w }
+    if let w = want as? String { return got as? String == w }
+    return num(want) != nil && num(want) == num(got)
+}

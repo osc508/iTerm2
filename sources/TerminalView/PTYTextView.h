@@ -33,6 +33,9 @@
 @class iTermAnnouncementViewController;
 @class iTermBidiDisplayInfo;
 @class iTermKittyDnDBridge;
+@class iTermSemanticTreeAnnouncement;
+@class iTermSemanticTreePresenter;
+@class iTermSemanticTreeSnapshot;
 @class iTermExpect;
 @class iTermFindCursorView;
 @class iTermFindOnPageHelper;
@@ -422,6 +425,14 @@ extern const CGFloat PTYTextViewMarginClickGraceWidth;
 // Shows an announcement in the session, replacing any with the same identifier.
 - (void)textViewQueueAnnouncement:(iTermAnnouncementViewController *)announcement
                        identifier:(NSString *)identifier;
+@optional
+
+// OSC 508.
+- (void)textViewSetSemanticTreeWanted:(BOOL)wanted;
+- (void)textViewPerformSemanticTreeAction:(NSString *)action
+                                     data:(NSDictionary<NSString *, id> *)data
+                                   onNode:(uint32_t)node;
+
 @end
 
 @interface iTermHighlightedRow : NSObject
@@ -601,6 +612,11 @@ typedef void (^PTYTextViewDrawingHookBlock)(iTermTextDrawingHelper *);
 
 @property (nonatomic, readonly) VT100GridCoord cursorCoord;
 @property (nonatomic, readonly) iTermFindOnPageHelper *findOnPageHelper;
+
+// Presents the interface of a program that describes it with OSC 508.
+@property (nonatomic, readonly) iTermSemanticTreePresenter *semanticTree;
+- (void)semanticTreeDidChange:(iTermSemanticTreeSnapshot *)snapshot
+                announcements:(NSArray<iTermSemanticTreeAnnouncement *> *)announcements;
 
 // This is the height of the bottom margin.
 @property (nonatomic, readonly) double excess;

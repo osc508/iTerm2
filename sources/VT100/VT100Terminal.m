@@ -417,9 +417,16 @@ static const int kMaxScreenRows = 4096;
     }
 }
 
+- (void)endSemanticTreeSession {
+    if ([_delegate respondsToSelector:@selector(terminalEndSemanticTreeSession)]) {
+        [_delegate terminalEndSemanticTreeSession];
+    }
+}
+
 - (void)commonReset {
     RLog(@"TERMINAL RESET");
     self.dirty = YES;
+    [self endSemanticTreeSession];
     self.cursorMode = NO;
     _reverseVideo = NO;
     _originMode = NO;
@@ -1131,6 +1138,15 @@ static const int kMaxScreenRows = 4096;
                 // https://gist.github.com/rockorager/e695fb2924d36b2bcf1fff4a3704bd83
                 self.sendResizeNotifications = mode;
                 break;
+
+            case 2508:
+            case 2509:
+            case 2510:
+                // https://osc508.github.io/spec/
+                if ([_delegate respondsToSelector:@selector(terminalSetSemanticTreeMode:to:)]) {
+                    [_delegate terminalSetSemanticTreeMode:token.csi->p[i] to:mode];
+                }
+                break;
         }
     }
 }
@@ -1824,6 +1840,7 @@ static int VT100TerminalSaturatingAdd(int a, int b) {
 // These steps are derived from xterm's source.
 - (void)softReset {
     self.dirty = YES;
+    [self endSemanticTreeSession];
     // The steps here are derived from xterm's implementation. The order is different but not in
     // a significant way.
     int x = [_delegate terminalCursorX];
@@ -3322,6 +3339,12 @@ static BOOL VT100TokenIsTmux(VT100Token *token) {
 
         case XTERMCC_PROGRAM_STATUS:
             [self executeProgramStatus:token];
+            break;
+
+        case XTERMCC_SEMANTIC_TREE:
+            if ([_delegate respondsToSelector:@selector(terminalDidReceiveSemanticTree:)]) {
+                [_delegate terminalDidReceiveSemanticTree:token.string];
+            }
             break;
 
         case XTERMCC_SET_PALETTE:
@@ -5350,6 +5373,7 @@ static NSString *VT100TerminalCompactFloat(CGFloat value) {
             NSString *aid = [self aidFromArgs:args];
             BOOL wasInCommand = NO;
             if (kind == VT100PromptKindInitial) {
+                [self endSemanticTreeSession];
                 self.softAlternateScreenMode = NO;  // We can reasonably assume alternate screen mode has ended if there's a prompt. Could be ssh dying, etc.
                 self.dirty = YES;
                 wasInCommand = inCommand_;
@@ -5394,6 +5418,7 @@ static NSString *VT100TerminalCompactFloat(CGFloat value) {
             // Return code of last command, optionally with aid=. Today's
             // wire format `D;<code>` and the spec extension `D;<code>;aid=X`
             // (or any arg order) both parse correctly via the helpers.
+            [self endSemanticTreeSession];
             NSString *aid = [self aidFromArgs:args];
             if (inCommand_) {
                 RLog(@"D inCommand_=YES (no C between B and D) -> abort path aid=%@", aid);
@@ -6219,6 +6244,14 @@ static iTermPromise<NSNumber *> *VT100TerminalPromiseOfDECRPMSettingFromBoolean(
 
         case 2048:
             return VT100TerminalPromiseOfDECRPMSettingFromBoolean(self.sendResizeNotifications);
+
+        case 2508:
+        case 2509:
+        case 2510:
+            if ([_delegate respondsToSelector:@selector(terminalSemanticTreeModeIsSet:)]) {
+                return VT100TerminalPromiseOfDECRPMSettingFromBoolean([_delegate terminalSemanticTreeModeIsSet:mode]);
+            }
+            break;
     }
     return [iTermPromise promise:^(id<iTermPromiseSeal>  _Nonnull seal) {
         [seal fulfill:@(iTermDECRPMSettingPermanentlyReset)];
