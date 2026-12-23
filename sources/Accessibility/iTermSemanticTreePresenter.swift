@@ -585,9 +585,14 @@ class SemanticTreePresenter: NSObject {
                 post(element, element.hasRows ? .selectedRowsChanged : .selectedChildrenChanged, nil)
             }
         }
-        if layoutChanged { post(view, .layoutChanged, nil) }
-
         let focus = focused
+        if layoutChanged {
+            // Without a place to go to, VoiceOver may look for one itself, and
+            // then it sometimes leaves the element that has the focus.
+            let destination = focus !== oldFocus && sessionIsFocused ? focus : nil
+            post(view, .layoutChanged, destination.map { [.uiElements: [$0]] })
+        }
+
         if focus !== oldFocus, sessionIsFocused {
             post(focus ?? view, .focusedUIElementChanged, nil)
         }
