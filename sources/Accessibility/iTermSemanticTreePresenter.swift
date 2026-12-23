@@ -317,7 +317,21 @@ class SemanticTreePresenter: NSObject {
     /// soon. It draws its interface first, and that text may not be news.
     @objc var expectsFirstTree: Bool {
         sessionID != 0 && latest == nil && NSWorkspace.shared.isVoiceOverEnabled &&
-            ProcessInfo.processInfo.systemUptime - sessionStartedAt < Self.firstTreeWait
+            now() - sessionStartedAt < Self.firstTreeWait
+    }
+
+    /// How long a tree stays after its program has gone. A shell script can run
+    /// one program after another to ask its questions, and the raw screen that
+    /// they leave in between isn't for reading.
+    private static let linger: TimeInterval = 0.3
+    private var sessionEndedAt = -TimeInterval.infinity
+    private var checkingLater = false
+
+    /// Whether the tree is that of a program that has gone, in case another
+    /// program takes over from it.
+    @objc var lingers: Bool {
+        guard let snapshot, latest == nil, snapshot.sessionID != sessionID else { return false }
+        return now() - sessionEndedAt < Self.linger || expectsFirstTree
     }
 
     /// The node the user is at.
@@ -460,8 +474,9 @@ class SemanticTreePresenter: NSObject {
     @objc(updateWithSnapshot:announcements:)
     func update(_ snapshot: SemanticTreeSnapshot, announcements: [SemanticTreeAnnouncement]) {
         if snapshot.sessionID != sessionID {
+            if self.snapshot?.sessionID == sessionID { sessionEndedAt = now() }
             sessionID = snapshot.sessionID
-            sessionStartedAt = ProcessInfo.processInfo.systemUptime
+            sessionStartedAt = now()
         }
         latest = snapshot.tree == nil ? nil : snapshot
         self.announcements += announcements
@@ -474,7 +489,13 @@ class SemanticTreePresenter: NSObject {
     }
 
     func refresh() {
+        guard !lingers else {
+            announceRequests()
+            return checkLater()
+        }
         let old = snapshot
+        // Another program's nodes are never the same, whatever their ids are.
+        let sameProgram = old?.sessionID == latest?.sessionID
         let oldElements = elements
         let oldShown = shown
         let oldFocus = focused
@@ -489,7 +510,7 @@ class SemanticTreePresenter: NSObject {
         for node in (tree?.nodes ?? [:]).values {
             // Programs may give an id to a different control once the old one
             // has gone, which is a new element as far as the platform knows.
-            if let element = oldElements[node.id], element.node.role == node.role {
+            if sameProgram, let element = oldElements[node.id], element.node.role == node.role {
                 element.node = node
                 elements[node.id] = element
             } else {
@@ -514,9 +535,21 @@ class SemanticTreePresenter: NSObject {
             oldFocus: oldFocus, oldItem: oldItem
         )
         introduceDialog(oldDialogs: oldDialogs)
+        if !sameProgram { renames = SemanticRenames() }
         announceRenames()
-        announceChanges(from: old == nil ? nil : oldText, oldItem: oldItem)
+        announceChanges(from: old == nil || !sameProgram ? nil : oldText, oldItem: oldItem)
         announceRequests()
+    }
+
+    /// Nothing else says that a tree has lingered for long enough.
+    private func checkLater() {
+        guard !checkingLater else { return }
+        checkingLater = true
+        later(0.05) { [weak self] in
+            guard let self else { return }
+            checkingLater = false
+            if latest == nil, snapshot != nil { refresh() }
+        }
     }
 
     private func notify(

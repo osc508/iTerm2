@@ -3307,6 +3307,10 @@ placeholderLinesOfHiddenScreen:[self.dataSource kittyPlaceholderLinesOfHiddenScr
 
 - (void)accessibilityAnnounceNewOutputAfterSettle {
     AccLog(@"accessibilityAnnounceNewOutputAfterSettle called, pendingStartAbsY=%@", _accessibilityPendingOutputStartAbsY);
+    if (_semanticTree.lingers) {
+        [self performSelector:_cmd withObject:nil afterDelay:0.1];
+        return;
+    }
     if (_semanticTree.replacesText) {
         // A program drew its interface and then described it.
         [self accessibilityForgetText];
@@ -3402,6 +3406,19 @@ placeholderLinesOfHiddenScreen:[self.dataSource kittyPlaceholderLinesOfHiddenScr
 
 // Update accessibility, to be called periodically.
 - (void)refreshAccessibility {
+    if (_semanticTree.lingers) {
+        // The program has gone. What appears from now on is new, unless it belongs to another
+        // program that describes its interface.
+        if (_accessibilityPreviousRefreshAbsY == 0) {
+            _accessibilityPreviousRefreshAbsY = ([_dataSource cursorY] - 1 +
+                                                 [_dataSource numberOfScrollbackLines] +
+                                                 [_dataSource totalScrollbackOverflow]);
+            _lastAccessibiltyAbsoluteCursorY = _accessibilityPreviousRefreshAbsY;
+        }
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:_cmd object:nil];
+        [self performSelector:_cmd withObject:nil afterDelay:0.1];
+        return;
+    }
     if (_semanticTree.replacesText) {
         // The program says what is on the screen, so changes to its text are not news.
         [self accessibilityForgetText];

@@ -167,6 +167,84 @@ final class SemanticTreeTests: XCTestCase {
         XCTAssertNil(delegate.snapshot?.tree)
         XCTAssertEqual(delegate.reports, "")
     }
+
+    // MARK: Presenting
+
+    private final class View: NSView, SemanticTreePresenterDelegate {
+        func semanticTreeFrame(column: Int, row: Int, columns: Int, rows: Int) -> NSRect { .zero }
+        func semanticTreeScreenFrame() -> NSRect { .zero }
+        func semanticTreeSetWanted(_ wanted: Bool) {}
+        func semanticTreePerformAction(_ action: String, data: [String: Any], onNode node: UInt32) {}
+    }
+
+    /// A presenter with a clock that only `wait` moves.
+    private final class Stage {
+        let view = View()
+        let presenter: SemanticTreePresenter
+        private var time: TimeInterval = 100
+        private var due: [(TimeInterval, () -> Void)] = []
+
+        init() {
+            presenter = SemanticTreePresenter(view: view)
+            presenter.post = { _, _, _ in }
+            presenter.now = { [unowned self] in time }
+            presenter.later = { [unowned self] in due.append((time + $0, $1)) }
+        }
+
+        func show(_ label: String?, session: Int) throws {
+            let tree = try label.map {
+                try SemanticTree.applying(SemanticTree.decode(Data(
+                    #"{"full":true,"seq":1,"root":1,"focus":1,"name":"t","nodes":[{"id":1,"role":"button","label":"\#($0)"}]}"#.utf8)), to: nil)
+            }
+            presenter.update(SemanticTreeSnapshot(tree: tree, sessionID: session, acceptsNumericActions: true,
+                                                  acceptsTextActions: true, cursorRow: 0), announcements: [])
+            presenter.refresh()
+        }
+
+        func wait(_ seconds: TimeInterval) {
+            let end = time + seconds
+            while let next = due.indices.min(by: { due[$0].0 < due[$1].0 }), due[next].0 <= end {
+                let (at, work) = due.remove(at: next)
+                time = at
+                work()
+            }
+            time = end
+        }
+    }
+
+    func testNextProgramTakesOver() throws {
+        let stage = Stage()
+        try stage.show("One", session: 1)
+        let one = try XCTUnwrap(stage.presenter.root)
+        try stage.show(nil, session: 0)
+        stage.wait(0.2)
+        XCTAssertTrue(stage.presenter.root === one, "the raw screen isn't shown in between")
+        XCTAssertTrue(stage.presenter.lingers)
+        try stage.show("Two", session: 2)
+        let two = try XCTUnwrap(stage.presenter.root)
+        XCTAssertEqual(two.node.label, "Two")
+        XCTAssertFalse(two === one, "the same id in another program is another control")
+        XCTAssertFalse(stage.presenter.lingers)
+        stage.wait(2)
+        XCTAssertTrue(stage.presenter.root === two)
+    }
+
+    func testNoProgramTakesOver() throws {
+        let stage = Stage()
+        try stage.show("One", session: 1)
+        try stage.show(nil, session: 0)
+        stage.wait(0.4)
+        XCTAssertNil(stage.presenter.root)
+        XCTAssertFalse(stage.presenter.lingers)
+        XCTAssertFalse(stage.presenter.replacesText)
+    }
+
+    func testClearedTreeGoesAtOnce() throws {
+        let stage = Stage()
+        try stage.show("One", session: 1)
+        try stage.show(nil, session: 1)
+        XCTAssertNil(stage.presenter.root)
+    }
 }
 
 // MARK: - Comparing trees with JSON
