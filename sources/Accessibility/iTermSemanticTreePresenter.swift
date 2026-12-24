@@ -29,6 +29,8 @@ extension SemanticTree.Node {
     /// The platform's role and subrole. Those without a constant are the ones
     /// that WebKit and Chromium use, which VoiceOver knows.
     var platformRole: (NSAccessibility.Role, NSAccessibility.Subrole?) {
+        // Groups have no caret on this platform.
+        if sel != nil, ["document", "code", "log"].contains(role) { return (.textArea, nil) }
         switch role {
         case "region": return (.group, .init(rawValue: "AXLandmarkRegion"))
         case "heading": return (.init(rawValue: "AXHeading"), nil)
