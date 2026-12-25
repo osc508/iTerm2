@@ -541,7 +541,8 @@ class SemanticTreePresenter: NSObject {
         introduceDialog(oldDialogs: oldDialogs)
         if !sameProgram { renames = SemanticRenames() }
         announceRenames()
-        announceChanges(from: old == nil || !sameProgram ? nil : oldText, oldItem: oldItem)
+        let ticked = focused.map { $0 === oldFocus && $0.node.checked != oldNodes[$0.node.id]?.checked } ?? false
+        announceChanges(from: old == nil || !sameProgram ? nil : oldText, oldItem: oldItem, ticked: ticked)
         announceRequests()
     }
 
@@ -685,19 +686,22 @@ class SemanticTreePresenter: NSObject {
     }
 
     /// Announce live regions that say something new. What was already there
-    /// when the program appeared isn't news, unless it's an alert.
-    private func announceChanges(from old: [UInt32: String]?, oldItem: SemanticTreeElement?) {
+    /// when the program appeared isn't news, unless it's an alert. `ticked` is
+    /// whether the focused element was checked or unchecked at the same time.
+    private func announceChanges(from old: [UInt32: String]?, oldItem: SemanticTreeElement?, ticked: Bool) {
         let item = focused.flatMap { activeItem(of: $0.node) }
         let itemChanged = item != nil && item !== oldItem
         for (id, text) in liveText().sorted(by: { $0.key < $1.key }) where !text.isEmpty {
             let assertive = elements[id]?.node.liveness == .assertive
             if let old { if old[id] == text { continue } } else if !assertive { continue }
-            guard itemChanged, !assertive else {
+            guard itemChanged || ticked, !assertive else {
                 announce(text, assertive: assertive)
                 continue
             }
             // A filter list has a new first result and a new count at once. If
             // the count is announced right away, VoiceOver drops the result.
+            // Ticking an item often changes a count too, and then it doesn't
+            // say "checked".
             later(0.15) { [weak self] in
                 guard let self, liveText()[id] == text else { return }
                 announce(text, assertive: false)

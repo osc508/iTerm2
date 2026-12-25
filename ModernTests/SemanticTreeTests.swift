@@ -191,6 +191,17 @@ final class SemanticTreeTests: XCTestCase {
             presenter.later = { [unowned self] in due.append((time + $0, $1)) }
         }
 
+        /// How many things wait for their time.
+        var waiting: Int { due.count }
+
+        func show(nodes: String, focus: Int) throws {
+            let tree = try SemanticTree.applying(SemanticTree.decode(Data(
+                #"{"full":true,"seq":1,"root":1,"focus":\#(focus),"name":"t","nodes":\#(nodes)}"#.utf8)), to: nil)
+            presenter.update(SemanticTreeSnapshot(tree: tree, sessionID: 1, acceptsNumericActions: true,
+                                                  acceptsTextActions: true, cursorRow: 0), announcements: [])
+            presenter.refresh()
+        }
+
         func show(_ label: String?, session: Int) throws {
             let tree = try label.map {
                 try SemanticTree.applying(SemanticTree.decode(Data(
@@ -228,6 +239,23 @@ final class SemanticTreeTests: XCTestCase {
         XCTAssertEqual(plain.platformRole.0, .staticText)
         XCTAssertNil(plain.platformLabel)
         XCTAssertEqual(plain.platformValue as? String, "Basil")
+    }
+
+    func testCountsWaitForATickedItem() throws {
+        let stage = Stage()
+        func waits(basil: Bool, thyme: Bool, count: String, focus: Int = 2, role: String = "status") throws -> Bool {
+            stage.wait(10)
+            try stage.show(nodes: #"[{"id":1,"role":"listbox","children":[2,3,4]},{"id":2,"role":"option","label":"Basil","checked":\#(basil)},{"id":3,"role":"option","label":"Thyme","checked":\#(thyme)},{"id":4,"role":"\#(role)","label":"\#(count)"}]"#, focus: focus)
+            return stage.waiting > 0
+        }
+        XCTAssertFalse(try waits(basil: false, thyme: false, count: "0 packed"))
+        XCTAssertTrue(try waits(basil: true, thyme: false, count: "1 packed"))
+        // Not a count by itself, nor with another item's state.
+        XCTAssertFalse(try waits(basil: true, thyme: false, count: "one packed"))
+        XCTAssertFalse(try waits(basil: true, thyme: true, count: "2 packed"))
+        // An alert doesn't wait.
+        XCTAssertFalse(try waits(basil: true, thyme: true, count: "Full", role: "alert"))
+        XCTAssertFalse(try waits(basil: false, thyme: true, count: "Not full", role: "alert"))
     }
 
     func testNextProgramTakesOver() throws {
