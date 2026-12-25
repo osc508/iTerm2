@@ -63,7 +63,9 @@ extension SemanticTree.Node {
         case "meter": return (.levelIndicator, nil)
         case "scrollbar": return (.scrollBar, nil)
         case "list", "listbox": return (.list, nil)
-        case "option": return (.staticText, nil)
+        // A static text says its value, which can't be both the name and
+        // whether it's checked.
+        case "option": return (checked == nil ? .staticText : .checkBox, nil)
         case "menu": return (.menu, nil)
         case "menubar": return (.menuBar, nil)
         case "menuitem", "menuitemcheckbox", "menuitemradio": return (.menuItem, nil)
@@ -83,7 +85,7 @@ extension SemanticTree.Node {
 
     /// Whether the platform reads this from its value rather than its label.
     private var readsValue: Bool {
-        role == "text" || role == "option" || liveness != .off
+        checked == nil && (role == "text" || role == "option" || liveness != .off)
     }
 
     var platformLabel: String? {

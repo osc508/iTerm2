@@ -212,6 +212,24 @@ final class SemanticTreeTests: XCTestCase {
         }
     }
 
+    func testOptionsSayTheirNameAndWhetherTheyAreChecked() throws {
+        func option(_ checked: String) throws -> SemanticTree.Node {
+            let tree = try SemanticTree.applying(SemanticTree.decode(Data(
+                #"{"full":true,"seq":1,"root":1,"focus":1,"name":"t","nodes":[{"id":1,"role":"option","label":"Basil"\#(checked)}]}"#.utf8)), to: nil)
+            return try XCTUnwrap(tree.nodes[1])
+        }
+        for (field, value) in [(#","checked":false"#, 0), (#","checked":true"#, 1), (#","checked":"mixed""#, 2)] {
+            let node = try option(field)
+            XCTAssertEqual(node.platformRole.0, .checkBox)
+            XCTAssertEqual(node.platformLabel, "Basil")
+            XCTAssertEqual(node.platformValue as? NSNumber, NSNumber(value: value))
+        }
+        let plain = try option("")
+        XCTAssertEqual(plain.platformRole.0, .staticText)
+        XCTAssertNil(plain.platformLabel)
+        XCTAssertEqual(plain.platformValue as? String, "Basil")
+    }
+
     func testNextProgramTakesOver() throws {
         let stage = Stage()
         try stage.show("One", session: 1)
