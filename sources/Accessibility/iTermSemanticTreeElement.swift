@@ -5,12 +5,13 @@
 //  A node of a Semantic Tree Protocol (OSC 508) tree, as an accessibility element.
 //
 
+import Accessibility
 import AppKit
 
 /// One control in a program's OSC 508 tree. It stays the same object for as
 /// long as the program keeps the node, so that assistive technology doesn't
 /// lose its place.
-class SemanticTreeElement: NSAccessibilityElement {
+class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
     private weak var presenter: SemanticTreePresenter?
     var node: SemanticTree.Node
     var parentID: UInt32?
@@ -53,6 +54,8 @@ class SemanticTreeElement: NSAccessibilityElement {
     override func accessibilityFrame() -> NSRect { presenter?.frame(of: node) ?? .zero }
 
     override func accessibilityRoleDescription() -> String? {
+        // The platform only knows a window by this name, and calls this a group.
+        if node.isDialog, let name = NSAccessibility.Role.window.description(with: .dialog) { return name }
         let (role, subrole) = node.platformRole
         return role.description(with: subrole)
     }
@@ -79,7 +82,35 @@ class SemanticTreeElement: NSAccessibilityElement {
     }
 
     override func accessibilityValue() -> Any? { node.platformValue }
-    override func accessibilityHelp() -> String? { node.help ?? presenter?.descriptionFromOthers(of: node) }
+    /// VoiceOver reads what's important here right after the name. It reads an
+    /// element's help seconds later, or never if the user goes on before that. In
+    /// menus it reads neither at once, so there it's in the label.
+    var accessibilityCustomContent: [AXCustomContent]! {
+        get {
+            guard !node.isMenuItem, let description = (node.description ?? presenter?.descriptionFromOthers(of: node)), !description.isEmpty else { return [] }
+            let content = AXCustomContent(label: "", value: description)
+            content.importance = .high
+            return [content]
+        }
+        set {}
+    }
+
+    /// Browsers say this way which item it is of a list that's only partly there.
+    /// Otherwise VoiceOver counts the ones that are.
+    private var position: [NSAccessibility.Attribute: Int] {
+        guard let pos = node.pos, let size = node.size else { return [:] }
+        return [.init(rawValue: "AXARIAPosInSet"): pos, .init(rawValue: "AXARIASetSize"): size]
+    }
+
+    @available(macOS, deprecated: 10.10)
+    override func accessibilityAttributeNames() -> [NSAccessibility.Attribute] {
+        super.accessibilityAttributeNames() + position.keys
+    }
+
+    @available(macOS, deprecated: 10.10)
+    override func accessibilityAttributeValue(_ attribute: NSAccessibility.Attribute) -> Any? {
+        position[attribute] ?? super.accessibilityAttributeValue(attribute)
+    }
     override func accessibilityPlaceholderValue() -> String? { node.placeholder }
     override func isAccessibilityEnabled() -> Bool { !node.disabled }
     override func isAccessibilityRequired() -> Bool { node.required }
@@ -152,6 +183,29 @@ class SemanticTreeElement: NSAccessibilityElement {
     }
 
     override func accessibilityVisibleRows() -> [Any]? { accessibilityRows() }
+
+    /// The row's place among the others of its tree. Programs may nest rows, or
+    /// list them all and say how deep each one is.
+    private var rowsAround: (rows: [SemanticTreeElement], index: Int)? {
+        guard node.level != nil else { return nil }
+        var next = accessibilityParent() as? SemanticTreeElement
+        while let element = next, !element.hasRows { next = element.accessibilityParent() as? SemanticTreeElement }
+        guard let rows = next?.rows, let index = rows.firstIndex(where: { $0 === self }) else { return nil }
+        return (rows, index)
+    }
+
+    private var level: Int { node.level ?? 1 }
+
+    /// Without these, VoiceOver says that an open folder has 0 items.
+    override func accessibilityDisclosedRows() -> Any? {
+        guard let (rows, index) = rowsAround else { return nil }
+        return rows[(index + 1)...].prefix { $0.level > level }.filter { $0.level == level + 1 }
+    }
+
+    override func accessibilityDisclosedByRow() -> Any? {
+        guard let (rows, index) = rowsAround else { return nil }
+        return rows[..<index].last { $0.level < level }
+    }
 
     override func accessibilitySelectedRows() -> [Any]? {
         hasRows ? rows.filter { $0.node.selected == true } : nil
@@ -255,6 +309,18 @@ class SemanticTreeElement: NSAccessibilityElement {
         return actions.isEmpty ? nil : actions
     }
 
+    /// The old way to ask, which is the one that assistive technology's
+    /// questions go through. It says yes to everything otherwise, and VoiceOver
+    /// then calls a text that can only be read "edit text".
+    @available(macOS, deprecated: 10.10)
+    override func accessibilityIsAttributeSettable(_ attribute: NSAccessibility.Attribute) -> Bool {
+        switch attribute {
+        case .value: return accepts("set_value")
+        case .selectedTextRange: return accepts("set_selection")
+        default: return super.accessibilityIsAttributeSettable(attribute)
+        }
+    }
+
     /// Only offer what the program would act on.
     override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
         switch selector {
@@ -278,7 +344,9 @@ class SemanticTreeElement: NSAccessibilityElement {
             return node.expanded != nil
         case #selector(isAccessibilitySelected): return node.selected != nil
         case #selector(setAccessibilitySelected(_:)): return false
-        case #selector(accessibilityDisclosureLevel): return node.level != nil
+        case #selector(accessibilityDisclosureLevel), #selector(accessibilityDisclosedRows),
+             #selector(accessibilityDisclosedByRow):
+            return node.level != nil
         case #selector(accessibilityRows), #selector(accessibilityVisibleRows),
              #selector(accessibilitySelectedRows), #selector(accessibilityRowCount):
             return hasRows
