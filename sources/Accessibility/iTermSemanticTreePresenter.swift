@@ -286,6 +286,8 @@ class SemanticTreePresenter: NSObject {
     }
 
     private var renames = SemanticRenames()
+    /// What the last item that had the focus says.
+    private var lastItem: String?
 
     @objc init(view: View) {
         self.view = view
@@ -666,6 +668,11 @@ class SemanticTreePresenter: NSObject {
     private func introduce(from old: Whereabouts) {
         guard let focus = focused, !focus.node.isDialog else { return }
         let moved = focus !== old.focus
+        // VoiceOver doesn't say an item of a combo box again if it was the last
+        // one it said, not even when the user has typed in between.
+        let item = focus.node.isItem ? text(of: focus.node) : nil
+        let repeats = moved && item != nil && item == lastItem && old.focus?.node.role == "combobox"
+        lastItem = item ?? lastItem
         let dialog = dialogs(around: focus).first
         let place = place(around: focus)
         var said: (() -> String?)?
@@ -684,18 +691,20 @@ class SemanticTreePresenter: NSObject {
         // focus is in the field. From an item, the focus goes back to the field
         // when the user types, and then the item would talk over the echo.
         let opens = !(old.focus?.node.isItem ?? false) && old.item == nil && activeItem(of: focus.node) != nil
-        guard said != nil || opens else { return }
+        guard said != nil || opens || repeats else { return }
         // VoiceOver cuts off an announcement when it starts on the element that
         // has the focus. One that comes once it has started waits its turn. After
         // 300 ms it sometimes says nothing.
         later(0.15) { [weak self, weak focus] in
             guard let self else { return }
             var parts = [said?()]
+            if repeats, let focus, focused === focus { parts = [text(of: focus.node), focus.node.help] + parts }
             if opens, let focus, focused === focus, let item = activeItem(of: focus.node) {
                 parts += [text(of: item.node), item.node.help]
             }
             let text = parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
-            if !text.isEmpty { announce(text, assertive: false) }
+            // VoiceOver starts on its hint for the item, which would come first.
+            if !text.isEmpty { announce(text, assertive: repeats) }
         }
     }
 

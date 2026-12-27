@@ -38,6 +38,8 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
         ["listbox", "tree", "table", "grid"].contains(node.role)
     }
 
+    private var isEditableComboBox: Bool { node.role == "combobox" && node.isTextField }
+
     private var isRoot: Bool {
         presenter?.root === self
     }
@@ -45,7 +47,15 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
     // MARK: Structure
 
     override func isAccessibilityElement() -> Bool { true }
-    override func accessibilityRole() -> NSAccessibility.Role? { node.platformRole.0 }
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        // VoiceOver takes the items of a combo box for completions of what's in
+        // it, and cuts off the one that was chosen: "Bl" for "Blueberry". It
+        // doesn't if this is a text field while the user is in the list. While
+        // they type it has to be a combo box, or VoiceOver misses letters.
+        if isEditableComboBox, presenter?.focused?.node.isItem == true { return .textField }
+        return node.platformRole.0
+    }
+
     override func accessibilitySubrole() -> NSAccessibility.Subrole? { node.platformRole.1 }
     override func accessibilityChildren() -> [Any]? { elements }
     override func accessibilityVisibleChildren() -> [Any]? { elements }
@@ -56,6 +66,7 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
     override func accessibilityRoleDescription() -> String? {
         // The platform only knows a window by this name, and calls this a group.
         if node.isDialog, let name = NSAccessibility.Role.window.description(with: .dialog) { return name }
+        if isEditableComboBox { return NSAccessibility.Role.comboBox.description(with: nil) }
         let (role, subrole) = node.platformRole
         return role.description(with: subrole)
     }

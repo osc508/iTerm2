@@ -258,6 +258,39 @@ final class SemanticTreeTests: XCTestCase {
         XCTAssertFalse(try waits(basil: false, thyme: true, count: "Not full", role: "alert"))
     }
 
+    func testAComboBoxIsATextFieldWhileTheUserIsInItsList() throws {
+        let stage = Stage()
+        let nodes = #"[{"id":1,"role":"group","children":[2,3]},{"id":2,"role":"combobox","label":"Fruit","value":"b","controls":[3]},{"id":3,"role":"listbox","children":[4]},{"id":4,"role":"option","label":"Banana"}]"#
+        let name = NSAccessibility.Role.comboBox.description(with: nil)
+        try stage.show(nodes: nodes, focus: 2)
+        let field = try XCTUnwrap(stage.presenter.focused)
+        XCTAssertEqual(field.accessibilityRole(), .comboBox)
+        XCTAssertEqual(field.accessibilityRoleDescription(), name)
+        try stage.show(nodes: nodes, focus: 4)
+        XCTAssertEqual(field.accessibilityRole(), .textField)
+        XCTAssertEqual(field.accessibilityRoleDescription(), name)
+    }
+
+    func testAnItemIsSaidAgainAfterTyping() throws {
+        let stage = Stage()
+        // The list has no name, so nothing else waits to be said.
+        func waits(_ value: String, focus: Int) throws -> Bool {
+            stage.wait(10)
+            try stage.show(nodes: #"[{"id":1,"role":"group","children":[2,3]},{"id":2,"role":"combobox","label":"Fruit","value":"\#(value)","controls":[3]},{"id":3,"role":"listbox","children":[4,5]},{"id":4,"role":"option","label":"Blackberry"},{"id":5,"role":"option","label":"Blueberry"}]"#, focus: focus)
+            return stage.waiting > 0
+        }
+        XCTAssertFalse(try waits("b", focus: 2))
+        XCTAssertFalse(try waits("b", focus: 5))
+        XCTAssertFalse(try waits("bl", focus: 2))
+        XCTAssertTrue(try waits("bl", focus: 5))
+        // Another item is said by VoiceOver itself.
+        XCTAssertFalse(try waits("b", focus: 2))
+        XCTAssertFalse(try waits("b", focus: 4))
+        // So is the same one, within the list.
+        XCTAssertFalse(try waits("b", focus: 5))
+        XCTAssertFalse(try waits("b", focus: 4))
+    }
+
     func testNextProgramTakesOver() throws {
         let stage = Stage()
         try stage.show("One", session: 1)
