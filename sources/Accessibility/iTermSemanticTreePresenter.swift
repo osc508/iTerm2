@@ -331,12 +331,18 @@ class SemanticTreePresenter: NSObject {
     private var sessionID = 0
     private var sessionStartedAt: TimeInterval = 0
     private static let firstTreeWait: TimeInterval = 1
+    /// How long a program that asks about trees has to start its session. Most
+    /// need one round trip, and no other program asks.
+    private var question: SemanticTreeQuestion?
+    private static let sessionWait: TimeInterval = 0.5
 
     /// Whether a program has just said it has a tree and will probably send it
     /// soon. It draws its interface first, and that text may not be news.
     @objc var expectsFirstTree: Bool {
-        sessionID != 0 && latest == nil && NSWorkspace.shared.isVoiceOverEnabled &&
-            now() - sessionStartedAt < Self.firstTreeWait
+        guard latest == nil, NSWorkspace.shared.isVoiceOverEnabled else { return false }
+        if sessionID != 0 { return now() - sessionStartedAt < Self.firstTreeWait }
+        guard let question else { return false }
+        return now() - question.askedAt < Self.sessionWait
     }
 
     /// How long a tree stays after its program has gone. A shell script can run
@@ -508,6 +514,7 @@ class SemanticTreePresenter: NSObject {
             sessionID = snapshot.sessionID
             sessionStartedAt = now()
         }
+        if let question = snapshot.question { self.question = question }
         latest = snapshot.tree == nil ? nil : snapshot
         self.announcements += announcements
         guard !refreshing else { return }

@@ -7,6 +7,19 @@
 //
 
 import Foundation
+import os
+
+/// When a program last asked whether trees are supported. The session's thread
+/// writes it and the main thread reads it, because a snapshot can reach the
+/// main thread after the text that the program draws.
+class SemanticTreeQuestion {
+    private let time = OSAllocatedUnfairLock(initialState: -TimeInterval.infinity)
+
+    var askedAt: TimeInterval {
+        get { time.withLock { $0 } }
+        set { time.withLock { $0 = newValue } }
+    }
+}
 
 /// What the main thread needs to present a tree. Immutable.
 @objc(iTermSemanticTreeSnapshot)
@@ -19,8 +32,12 @@ class SemanticTreeSnapshot: NSObject {
     let acceptsTextActions: Bool
     /// The row of the screen that the cursor was on when the tree arrived.
     let cursorRow: Int
+    /// Shared by all snapshots from one terminal session.
+    let question: SemanticTreeQuestion?
 
-    init(tree: SemanticTree?, sessionID: Int, acceptsNumericActions: Bool, acceptsTextActions: Bool, cursorRow: Int) {
+    init(tree: SemanticTree?, sessionID: Int, acceptsNumericActions: Bool, acceptsTextActions: Bool, cursorRow: Int,
+         question: SemanticTreeQuestion? = nil) {
+        self.question = question
         self.tree = tree
         self.sessionID = sessionID
         self.acceptsNumericActions = acceptsNumericActions
@@ -107,6 +124,7 @@ class SemanticTreeSession: NSObject {
     private var announcedAt: [TimeInterval] = []
 
     @objc var enabled: Bool { sessionID != 0 }
+    private let question = SemanticTreeQuestion()
 
     // MARK: Lifecycle
 
@@ -130,6 +148,14 @@ class SemanticTreeSession: NSObject {
             textActions = on
         }
         if tree != nil { publish() }
+    }
+
+    /// A program that asks is about to have a session, but it may draw its
+    /// interface while it waits for the answer.
+    @objc(programAskedAboutMode:)
+    func programAsked(aboutMode mode: Int) {
+        guard mode == Self.sessionMode, !enabled else { return }
+        question.askedAt = now()
     }
 
     @objc(modeIsSet:)
@@ -171,6 +197,8 @@ class SemanticTreeSession: NSObject {
     @objc func setWanted(_ wanted: Bool) {
         guard wanted != self.wanted else { return }
         self.wanted = wanted
+        // The presenter needs the question before a program asks it.
+        if wanted { publish() }
         guard enabled else { return }
         if wanted {
             demand(after: Self.demandRetry, resynchronizing: false)
@@ -311,7 +339,7 @@ class SemanticTreeSession: NSObject {
 
     private func publish(_ announcements: [SemanticTreeAnnouncement] = []) {
         changed?(SemanticTreeSnapshot(tree: tree, sessionID: sessionID, acceptsNumericActions: numericActions,
-                                      acceptsTextActions: textActions, cursorRow: cursorRow), announcements)
+                                      acceptsTextActions: textActions, cursorRow: cursorRow, question: question), announcements)
     }
 
     /// Decodes base64 with or without padding, and the JSON in it.

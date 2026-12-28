@@ -4797,6 +4797,8 @@ willExecuteToken:(VT100Token *)token
 }
 
 - (BOOL)terminalSemanticTreeModeIsSet:(int)mode {
+    // The only caller answers a program that asks whether there's support.
+    [_semanticTreeSession programAskedAboutMode:mode];
     return [_semanticTreeSession modeIsSet:mode];
 }
 
