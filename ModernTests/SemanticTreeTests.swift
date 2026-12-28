@@ -80,6 +80,34 @@ final class SemanticTreeTests: XCTestCase {
         }
     }
 
+    /// Three fields have new names since draft 0.3.22, and the old ones still work.
+    func testNewAndOldNames() throws {
+        func node(_ fields: String) throws -> SemanticTree.Node {
+            let json = #"{"full":true,"seq":1,"root":1,"focus":1,"name":"t","nodes":[{"id":1,"role":"combobox","value":"ab",\#(fields)}]}"#
+            let tree = try SemanticTree.applying(SemanticTree.decode(Data(json.utf8)), to: nil)
+            return try XCTUnwrap(tree.nodes[1])
+        }
+        for fields in [
+            #""active_descendant":7,"selection":{"anchor":1,"focus":2}"#,
+            #""active":7,"sel":{"anchor":1,"focus":2}"#,
+            // The new name wins.
+            #""active_descendant":7,"active":8,"selection":{"anchor":1,"focus":2},"sel":{"anchor":0,"focus":0}"#,
+        ] {
+            let node = try node(fields)
+            XCTAssertEqual(node.active, 7, fields)
+            XCTAssertEqual(node.sel?.anchor, 1, fields)
+            XCTAssertEqual(node.sel?.focus, 2, fields)
+        }
+        // Either one hides a password, whatever the other says.
+        for fields in [
+            #""secret":true"#, #""secret":"no""#, #""secret":true,"protected":false"#, #""secret":false,"protected":true"#,
+        ] {
+            let node = try node(fields)
+            XCTAssertTrue(node.protected, fields)
+            XCTAssertNil(node.value, fields)
+        }
+    }
+
     /// These go through the real parser and screen.
     func testSharedMessages() throws {
         for example in try examples("messages") {
@@ -333,14 +361,14 @@ private func b(_ v: Any?) -> Bool? { (v as? NSNumber).flatMap { CFGetTypeID($0) 
 private func dict(_ n: SemanticTree.Node) -> [String: Any] {
     var d: [String: Any] = ["id": Int(n.id), "role": n.role, "children": n.children.map { Int($0) }, "actions": n.actions,
         "custom_actions": n.customActions.map { ["id": $0.id, "label": $0.label] as [String: Any] },
-        "busy": n.busy, "disabled": n.disabled, "hidden": n.hidden, "required": n.required, "invalid": n.invalid, "protected": n.protected,
+        "busy": n.busy, "disabled": n.disabled, "hidden": n.hidden, "required": n.required, "invalid": n.invalid, "protected": n.protected, "secret": n.protected,
         "multiline": n.multiline, "multiselectable": n.multiselectable, "readonly": n.readonly,
         "labelled_by": n.labelledBy.map { Int($0) }, "described_by": n.describedBy.map { Int($0) }, "controls": n.controls.map { Int($0) }]
     let o: [String: Any?] = ["label": n.label, "value": n.value, "description": n.description, "placeholder": n.placeholder, "selected": n.selected,
         "checked": n.checked.map { $0 == .mixed ? "mixed" as Any : ($0 == .on) as Any }, "expanded": n.expanded, "pressed": n.pressed,
         "num": n.num, "min": n.min, "max": n.max, "step": n.step, "pos": n.pos, "size": n.size, "level": n.level, "rows": n.rows, "cols": n.cols,
-        "row": n.row, "col": n.col, "live": n.live?.rawValue, "active": n.active.map { Int($0) }, "lang": n.lang,
-        "sel": n.sel.map { ["anchor": $0.anchor, "focus": $0.focus] }, "bounds": n.bounds.map { [$0.col, $0.row, $0.cols, $0.rows] }]
+        "row": n.row, "col": n.col, "live": n.live?.rawValue, "active": n.active.map { Int($0) }, "active_descendant": n.active.map { Int($0) }, "lang": n.lang,
+        "sel": n.sel.map { ["anchor": $0.anchor, "focus": $0.focus] }, "selection": n.sel.map { ["anchor": $0.anchor, "focus": $0.focus] }, "bounds": n.bounds.map { [$0.col, $0.row, $0.cols, $0.rows] }]
     for (k, v) in o { if let v { d[k] = v } }
     return d
 }

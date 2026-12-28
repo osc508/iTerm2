@@ -302,6 +302,8 @@ extension SemanticTree.Node {
         func bool(_ key: String) -> Bool { raw[key]?.bool ?? false }
         func count(_ key: String, from least: Int = 0) -> Int? { raw[key]?.int(in: least...SemanticTree.maxID) }
         func ids(_ key: String) -> [UInt32] { (raw[key]?.array ?? []).compactMap { $0.id } }
+        // Programs that are already out send the names from before draft 0.3.22.
+        func renamed(_ key: String, from old: String) -> SemanticTreeJSON? { raw.lacks(key) ? raw[old] : raw[key] }
 
         if let role = raw["role"]?.string { self.role = try SemanticTree.clean(role, maxBytes: .max) }
         let children = try raw.requiredList("children")
@@ -346,7 +348,7 @@ extension SemanticTree.Node {
         labelledBy = ids("labelled_by")
         describedBy = ids("described_by")
         controls = ids("controls")
-        active = raw["active"]?.id
+        active = renamed("active_descendant", from: "active")?.id
         bounds = SemanticTree.Bounds(raw["bounds"])
 
         for name in (raw["actions"]?.array ?? []).compactMap({ $0.string }) {
@@ -364,12 +366,12 @@ extension SemanticTree.Node {
         }
 
         // Any mistake counts as true, so that it can't expose a password.
-        protected = !raw.lacks("protected") && raw["protected"]?.bool != false
+        protected = ["secret", "protected"].contains { !raw.lacks($0) && raw[$0]?.bool != false }
         if !protected {
             value = try raw["value"]?.string.map {
                 try SemanticTree.clean($0, maxBytes: SemanticTree.maxValueBytes, multiline: takesNewlines)
             }
-            sel = SemanticTree.Selection(raw["sel"])
+            sel = SemanticTree.Selection(renamed("selection", from: "sel"))
         }
     }
 
