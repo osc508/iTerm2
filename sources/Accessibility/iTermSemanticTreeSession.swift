@@ -82,9 +82,12 @@ class SemanticTreeSession: NSObject {
     /// How long a synchronized update can hold trees back.
     static let maxHold: TimeInterval = 1
 
-    /// Version 1, 4 KiB sequences, and all three flags: numeric actions, text
-    /// actions and bounds.
-    static let capabilities = "\u{1b}[?508;1;1;\(maxSequenceBytes / 1024);\(maxMessageBytes / 1024);\(SemanticTree.maxNodes);7y"
+    /// Version 1, 4 KiB sequences, all three flags (numeric actions, text
+    /// actions and bounds), and the session's key.
+    static func capabilities(key: SemanticTreeSessionKey) -> String {
+        "\u{1b}[?508;1;1;\(maxSequenceBytes / 1024);\(maxMessageBytes / 1024);\(SemanticTree.maxNodes);7;"
+            + key.parts.map(String.init).joined(separator: ";") + "y"
+    }
 
     /// Sends bytes to the program.
     @objc var send: ((Data) -> Void)?
@@ -92,6 +95,8 @@ class SemanticTreeSession: NSObject {
     @objc var changed: ((SemanticTreeSnapshot, [SemanticTreeAnnouncement]) -> Void)?
     /// Calls `poll` after some seconds.
     @objc var schedule: ((TimeInterval) -> Void)?
+    /// Tests have to know the key.
+    var makeKey: () -> SemanticTreeSessionKey = { .random() }
     var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     private struct Message {
@@ -108,6 +113,9 @@ class SemanticTreeSession: NSObject {
     /// 0 when there's no session.
     private var sessionID = 0
     private var lastSessionID = 0
+    /// What every sequence has to repeat. Every session has a new one, also if
+    /// the mode was already set.
+    private var key: SemanticTreeSessionKey?
     private var numericActions = false
     private var textActions = false
     private var startedOnAlternateScreen = false
@@ -136,7 +144,9 @@ class SemanticTreeSession: NSObject {
             lastSessionID += 1
             sessionID = lastSessionID
             startedOnAlternateScreen = alternateScreen
-            write(Self.capabilities)
+            let key = makeKey()
+            self.key = key
+            write(Self.capabilities(key: key))
             if wanted { demand(after: Self.demandRetry, resynchronizing: false) }
             publish()
             return
@@ -173,6 +183,7 @@ class SemanticTreeSession: NSObject {
     @objc func end() {
         guard enabled else { return }
         sessionID = 0
+        key = nil
         tree = nil
         numericActions = false
         textActions = false
@@ -248,9 +259,15 @@ class SemanticTreeSession: NSObject {
     @objc(receive:hold:cursorRow:)
     func receive(_ body: String, hold: Bool, cursorRow: Int) {
         // Stray output, such as a file that contains a tree, can't start one.
-        guard enabled else { return }
+        guard enabled, let key else { return }
+        let halves = body.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
+        let fields = Assembler.fields(halves[0])
+        // Without the key it's text that was only printed, such as a file or a
+        // log with a sequence in it. It's as if it wasn't there, so it doesn't
+        // interrupt a message in chunks (§6.2).
+        guard key.matches(fields["k"]) else { return }
         do {
-            guard let part = try assembler.add(body, now: now()) else { return }
+            guard let part = try assembler.add(fields, payload: halves.count > 1 ? String(halves[1]) : "", bytes: body.utf8.count, now: now()) else { return }
             if part.full, let retryAt {
                 // It isn't overdue yet. If the rest never comes, the retry does.
                 self.retryAt = max(retryAt, now() + Self.demandRetry)
@@ -405,6 +422,29 @@ class SemanticTreeSession: NSObject {
     }
 }
 
+// MARK: - Key
+
+/// Tells the program that started a session from text that is only printed. It's
+/// sent to the program with the capabilities, where printed text can't see it
+/// (§6.2). Never log it.
+struct SemanticTreeSessionKey: Equatable, CustomStringConvertible, CustomDebugStringConvertible {
+    let parts: [UInt16]
+
+    /// None of the parts is 0, because an empty parameter counts as 0 (§5).
+    /// Swift's generator is the system's, which is a secure one.
+    static func random() -> SemanticTreeSessionKey {
+        SemanticTreeSessionKey(parts: (0..<3).map { _ in UInt16.random(in: 1...UInt16.max) })
+    }
+
+    /// Whether `text` is this key, written exactly as it should be.
+    func matches(_ text: String?) -> Bool {
+        text == parts.map(String.init).joined(separator: ".")
+    }
+
+    var description: String { "SemanticTreeSessionKey(hidden)" }
+    var debugDescription: String { description }
+}
+
 // MARK: - Chunks
 
 /// Puts messages that came in chunks back together (§3.3).
@@ -435,18 +475,15 @@ private struct Assembler {
     /// Returns nil for a sequence that's of no use. Losing a chunk loses the
     /// message, and what's still to come of it, because none of that has the
     /// index that's expected next.
-    mutating func add(_ body: String, now: TimeInterval) throws -> Part? {
-        let halves = body.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
-        let fields = Self.fields(halves[0])
+    mutating func add(_ fields: [String: String], payload: String, bytes: Int, now: TimeInterval) throws -> Part? {
         guard let kind = fields["t"], ["update", "clear", "announce"].contains(kind) else { return nil }
-        let payload = halves.count > 1 ? String(halves[1]) : ""
         let params = Params(kind: kind, full: kind == "update" && fields["f"] == "1", group: Self.number(fields["i"]))
         let index = Self.number(fields["n"])
         let more = fields["m"] == "1"
 
         var old = partial
         partial = nil
-        guard body.utf8.count <= SemanticTreeSession.maxBodyBytes else { throw SemanticTreeError.incomplete }
+        guard bytes <= SemanticTreeSession.maxBodyBytes else { throw SemanticTreeError.incomplete }
         if index == nil && !more { return Part(kind: kind, full: params.full, encoded: payload) }
         guard params.group != nil, let index else { return nil }
         if let o = old, o.params != params || o.next != index || now - o.at > SemanticTreeSession.chunkTimeout { old = nil }
@@ -460,7 +497,7 @@ private struct Assembler {
     }
 
     /// The well-formed pairs. The last one of a repeated key counts.
-    private static func fields(_ string: Substring) -> [String: String] {
+    static func fields(_ string: Substring) -> [String: String] {
         var result: [String: String] = [:]
         for pair in string.split(separator: ":") {
             let sides = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)

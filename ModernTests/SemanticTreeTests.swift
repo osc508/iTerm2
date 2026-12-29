@@ -14,11 +14,19 @@ import XCTest
 final class SemanticTreeTests: XCTestCase {
     private final class Delegate: SpyingScreenDelegate {
         var reports = ""
+        /// The last session's, which a program gets with the capabilities.
+        var key: SemanticTreeSessionKey?
         var snapshot: SemanticTreeSnapshot?
         var announcements: [SemanticTreeAnnouncement] = []
 
         override func screenSendReport(_ data: Data) {
-            reports += String(decoding: data, as: UTF8.self)
+            let text = String(decoding: data, as: UTF8.self)
+            reports += text
+            let prefix = "\u{1b}[?508;1;"
+            if text.hasPrefix(prefix) {
+                let parts = text.dropFirst(prefix.count).dropLast().split(separator: ";").suffix(3).compactMap { UInt16($0) }
+                key = SemanticTreeSessionKey(parts: parts)
+            }
         }
 
         @objc(screenSemanticTreeDidChange:announcements:)
@@ -29,21 +37,32 @@ final class SemanticTreeTests: XCTestCase {
     }
 
     private let start = "\u{1b}[?2508h"
+    /// The key that the shared examples have. `send` puts the session's there.
+    private let exampleKey = "12345.54321.33333"
+    private var delegate: Delegate?
 
     private func makeTerminal(wanted: Bool = true) -> (TerminalTestHarness, Delegate) {
         let delegate = Delegate()
+        self.delegate = delegate
         let harness = TerminalTestHarness(delegate: delegate)
         harness.screen.performBlock(joinedThreads: { _, state, _ in state.setSemanticTreeWanted(wanted) })
         return (harness, delegate)
     }
 
     private func send(_ text: String, to harness: TerminalTestHarness) {
-        harness.send(Array(text.utf8))
+        // A program has to wait for the key before it can send anything.
+        if text.contains(exampleKey), let started = text.range(of: start) {
+            send(String(text[..<started.upperBound]), to: harness)
+            send(String(text[started.upperBound...]), to: harness)
+            return
+        }
+        let key = delegate?.key.map { $0.parts.map(String.init).joined(separator: ".") }
+        harness.send(Array(text.replacingOccurrences(of: exampleKey, with: key ?? exampleKey).utf8))
         harness.sync()
     }
 
     private func update(_ json: String, full: Bool = true) -> String {
-        "\u{1b}]508;t=update\(full ? ":f=1" : "");\(Data(json.utf8).base64EncodedString())\u{1b}\\"
+        "\u{1b}]508;t=update\(full ? ":f=1" : ""):k=\(exampleKey);\(Data(json.utf8).base64EncodedString())\u{1b}\\"
     }
 
     private var button: String {
@@ -127,13 +146,35 @@ final class SemanticTreeTests: XCTestCase {
         }
     }
 
-    func testDetection() {
+    func testDetection() throws {
         let (harness, delegate) = makeTerminal(wanted: false)
         send("\u{1b}[?2508$p\u{1b}[c", to: harness)
         XCTAssertTrue(delegate.reports.hasPrefix("\u{1b}[?2508;2$y"), delegate.reports.debugDescription)
         delegate.reports = ""
         send(start + "\u{1b}[?2508$p", to: harness)
-        XCTAssertEqual(delegate.reports, SemanticTreeSession.capabilities + "\u{1b}[?2508;1$y")
+        let key = try XCTUnwrap(delegate.key)
+        XCTAssertEqual(key.parts.count, 3)
+        XCTAssertFalse(key.parts.contains(0))
+        XCTAssertEqual(delegate.reports, SemanticTreeSession.capabilities(key: key) + "\u{1b}[?2508;1$y")
+        // Every session has its own, also if the mode was already set.
+        send(start, to: harness)
+        XCTAssertNotEqual(delegate.key, key)
+    }
+
+    func testTreesWithoutTheKeyAreIgnored() {
+        let (harness, delegate) = makeTerminal()
+        send(start, to: harness)
+        delegate.reports = ""
+        let old = button
+        for wrong in [old.replacingOccurrences(of: ":k=\(exampleKey)", with: ""),
+                      old.replacingOccurrences(of: exampleKey, with: "0.0.0"),
+                      old.replacingOccurrences(of: exampleKey, with: "\(exampleKey):k=1.1.1")] {
+            send(wrong, to: harness)
+            XCTAssertNil(delegate.snapshot?.tree, wrong)
+        }
+        XCTAssertEqual(delegate.reports, "")
+        send(old, to: harness)
+        XCTAssertNotNil(delegate.snapshot?.tree)
     }
 
     func testDemandWhenSomeoneStartsListening() {
