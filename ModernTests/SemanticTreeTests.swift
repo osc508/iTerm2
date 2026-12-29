@@ -370,9 +370,9 @@ final class SemanticTreeTests: XCTestCase {
         // New ids, and an item that was in the list already.
         try stage.search("m", [(7, "mcps"), (8, "models")])
         XCTAssertFalse(stage.selected)
-        XCTAssertEqual(stage.heard(10), ["mcps, 1 of 2 @17"])
+        XCTAssertEqual(stage.heard(10), ["mcps, 1 of 2 @25"])
         try stage.search("mo", [(8, "models")])
-        XCTAssertEqual(stage.heard(10), ["models, 1 of 1 @17"])
+        XCTAssertEqual(stage.heard(10), ["models, 1 of 1 @25"])
         // The same item gets another id.
         try stage.search("mod", [(9, "models")])
         XCTAssertFalse(stage.selected)
@@ -385,6 +385,70 @@ final class SemanticTreeTests: XCTestCase {
             XCTAssertTrue(stage.selected)
             XCTAssertEqual(stage.heard(10), [])
         }
+    }
+
+    func testASuggestionWaitsUntilTheTypingPauses() throws {
+        let stage = Stage()
+        stage.listen()
+        let all = [(10, "agents"), (11, "skills"), (12, "stats")], few = [(11, "skills"), (12, "stats")], one = [(11, "skills")]
+        func start() throws {
+            try stage.search("", all)
+            _ = stage.heard(5)
+        }
+        // A burst that keeps the first suggestion, with new ids or the same.
+        for ids in [[20, 21, 22], [30, 30, 30]] {
+            try start()
+            for (id, value) in zip(ids, ["s", "sk", "ski"]) {
+                try stage.search(value, [(id, "skills")])
+                XCTAssertEqual(stage.heard(0.12), [])
+            }
+            XCTAssertEqual(stage.heard(5), ["skills, 1 of 1 @25"])
+        }
+        // Another one with each letter, and a list that opens on the first.
+        try stage.search("", [])
+        _ = stage.heard(5)
+        for (value, name) in [("s", "skills"), ("st", "stats"), ("sta", "status")] {
+            try stage.search(value, [(40, name)])
+            XCTAssertEqual(stage.heard(0.18), [])
+        }
+        XCTAssertEqual(stage.heard(5), ["status, 1 of 1 @25"])
+        // The next letter cuts it off, so it's said again.
+        try start()
+        try stage.search("s", few)
+        XCTAssertEqual(stage.heard(0.3), ["skills, 1 of 2 @25"])
+        try stage.search("sk", one)
+        XCTAssertEqual(stage.heard(5), ["skills, 1 of 1 @25"])
+        // It isn't when it was said in full.
+        try stage.search("ski", one)
+        XCTAssertEqual(stage.heard(5), [])
+        // Return, a list that closes and another focus cancel it.
+        try start()
+        try stage.search("s", few)
+        XCTAssertEqual(stage.heard(0.1), [])
+        stage.press()
+        XCTAssertEqual(stage.heard(5), [])
+        for closes in [true, false] {
+            try start()
+            try stage.search("s", few)
+            XCTAssertEqual(stage.heard(0.1), [])
+            try stage.search("s", closes ? [] : few, focus: closes ? 2 : 90)
+            XCTAssertEqual(stage.heard(5), [])
+        }
+    }
+
+    func testACountComesAfterTheSuggestion() throws {
+        let stage = Stage()
+        stage.listen()
+        func show(_ value: String, _ id: Int, _ count: Int) throws {
+            stage.press()
+            try stage.show(nodes: #"[{"id":1,"role":"group","children":[2,3,4]},{"id":2,"role":"searchbox","label":"Search","value":"\#(value)","controls":[3],"active":\#(id)},{"id":3,"role":"listbox","children":[\#(id)]},{"id":\#(id),"role":"option","label":"item \#(id)"},{"id":4,"role":"status","label":"\#(count) results"}]"#, focus: 2)
+        }
+        try show("", 10, 9)
+        _ = stage.heard(5)
+        try show("s", 11, 5)
+        XCTAssertEqual(stage.heard(0.1), [])
+        try show("sk", 12, 2)
+        XCTAssertEqual(stage.heard(5), ["item 12 @25", "2 results @30"])
     }
 
     func testNextProgramTakesOver() throws {
