@@ -28,6 +28,7 @@ struct SemanticTree {
     static let maxTextBytes = 1024
     static let maxValueBytes = 16 * 1024
     static let maxCustomActions = 16
+    static let maxRelated = 16
     static let maxID = Int(UInt32.max)
 
     enum Checked {
@@ -301,7 +302,16 @@ extension SemanticTree.Node {
         }
         func bool(_ key: String) -> Bool { raw[key]?.bool ?? false }
         func count(_ key: String, from least: Int = 0) -> Int? { raw[key]?.int(in: least...SemanticTree.maxID) }
-        func ids(_ key: String) -> [UInt32] { (raw[key]?.array ?? []).compactMap { $0.id } }
+        // Only the first different ids count, up to a limit.
+        func ids(_ key: String) -> [UInt32] {
+            var ids: [UInt32] = []
+            for item in raw[key]?.array ?? [] {
+                guard let id = item.id, !ids.contains(id) else { continue }
+                ids.append(id)
+                if ids.count == SemanticTree.maxRelated { break }
+            }
+            return ids
+        }
         // Programs that are already out send the names from before draft 0.3.22.
         func renamed(_ key: String, from old: String) -> SemanticTreeJSON? { raw.lacks(key) ? raw[old] : raw[key] }
 
