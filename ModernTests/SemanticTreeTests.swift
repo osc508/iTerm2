@@ -219,6 +219,49 @@ final class SemanticTreeTests: XCTestCase {
             presenter.later = { [unowned self] in due.append((time + $0, $1)) }
         }
 
+        /// Puts the view in a window that never shows, and follows what the
+        /// presenter does as if the user were in it.
+        func listen() {
+            window.isReleasedWhenClosed = false
+            window.contentView = view
+            presenter.isFocused = { true }
+            presenter.sinceKey = { [unowned self] in time - keyAt }
+            presenter.post = { [unowned self] element, notification, info in
+                if let text = info?[.announcement] as? String { said.append("\(text) @\(Int(((time - keyAt) * 100).rounded()))") }
+                if notification == .selectedChildrenChanged { selected = true }
+            }
+        }
+
+        private lazy var window = NSWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        private var keyAt: TimeInterval = 0
+        /// Each with how long after the last key, in hundredths of a second.
+        private var said: [String] = []
+        /// Whether the last update told the platform of another item, which
+        /// makes VoiceOver read it right away.
+        private(set) var selected = false
+
+        func press() { keyAt = time }
+
+        func heard(_ seconds: TimeInterval) -> [String] {
+            said = []
+            wait(seconds)
+            return said
+        }
+
+        /// Shows a search field and its results, 20 ms after a key.
+        func search(_ value: String, _ items: [(Int, String)], active: Int? = nil, focus: Int = 2, key: Bool = true) throws {
+            if key {
+                press()
+                wait(0.02)
+            }
+            let active = (active ?? items.first?.0).map { #","active":\#($0)"# } ?? ""
+            let options = items.enumerated().map { index, item in
+                #",{"id":\#(item.0),"role":"option","label":"\#(item.1)","pos":\#(index + 1),"size":\#(items.count)}"#
+            }
+            selected = false
+            try show(nodes: #"[{"id":1,"role":"group","children":[2,3,90]},{"id":90,"role":"button","label":"Other"},{"id":2,"role":"searchbox","label":"Search","value":"\#(value)","controls":[3]\#(active)},{"id":3,"role":"listbox","label":"Results","children":\#(items.map(\.0))}\#(options.joined())]"#, focus: focus)
+        }
+
         /// How many things wait for their time.
         var waiting: Int { due.count }
 
@@ -317,6 +360,31 @@ final class SemanticTreeTests: XCTestCase {
         // So is the same one, within the list.
         XCTAssertFalse(try waits("b", focus: 5))
         XCTAssertFalse(try waits("b", focus: 4))
+    }
+
+    func testASuggestionIsSaidAfterTyping() throws {
+        let stage = Stage()
+        stage.listen()
+        try stage.search("", [(4, "agents"), (5, "mcps"), (6, "skills")])
+        XCTAssertEqual(stage.heard(10).count, 1)
+        // New ids, and an item that was in the list already.
+        try stage.search("m", [(7, "mcps"), (8, "models")])
+        XCTAssertFalse(stage.selected)
+        XCTAssertEqual(stage.heard(10), ["mcps, 1 of 2 @17"])
+        try stage.search("mo", [(8, "models")])
+        XCTAssertEqual(stage.heard(10), ["models, 1 of 1 @17"])
+        // The same item gets another id.
+        try stage.search("mod", [(9, "models")])
+        XCTAssertFalse(stage.selected)
+        XCTAssertEqual(stage.heard(10), [])
+        // The arrow keys move through the list, also if they fill it in.
+        try stage.search("m", [(10, "mcps"), (11, "models")])
+        _ = stage.heard(10)
+        for (value, active) in [("m", 11), ("mcps", 10)] {
+            try stage.search(value, [(10, "mcps"), (11, "models")], active: active)
+            XCTAssertTrue(stage.selected)
+            XCTAssertEqual(stage.heard(10), [])
+        }
     }
 
     func testNextProgramTakesOver() throws {
