@@ -908,6 +908,10 @@ class SemanticTreePresenter: NSObject {
             if before.children != now.children { layoutChanged = true }
             if before.platformLabel != now.platformLabel { post(element, .titleChanged, nil) }
             if !isEqual(before.platformValue, now.platformValue) { post(element, .valueChanged, nil) }
+            // What's in a field was rejected, or isn't any more, and something started or
+            // stopped loading. Browsers post both, and AppKit has no names for them.
+            if before.invalid != now.invalid { post(element, .init(rawValue: "AXInvalidStatusChanged"), nil) }
+            if before.busy != now.busy { post(element, .init(rawValue: "AXElementBusyChanged"), nil) }
             if before.sel != now.sel, now.isTextField || now.sel != nil { post(element, .selectedTextChanged, nil) }
             if before.expanded != now.expanded, let expanded = now.expanded {
                 // As in browsers, where a button that shows or hides something

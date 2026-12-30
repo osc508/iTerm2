@@ -608,6 +608,45 @@ final class SemanticTreeTests: XCTestCase {
         XCTAssertNil(try mark("checkbox", #","checked":true"#))
     }
 
+    func testErrorsAndBusyStatesAreReported() throws {
+        let invalid = NSAccessibility.Attribute(rawValue: "AXInvalid"), busy = NSAccessibility.Attribute(rawValue: "AXElementBusy")
+        let multiselectable = NSAccessibility.Attribute(rawValue: "AXIsMultiSelectable")
+        let stage = Stage()
+        stage.listen()
+        /// Shows them, and returns which element had which of the two changes.
+        func show(field: String = "", list: String = "") throws -> [String] {
+            try stage.show(nodes: #"[{"id":1,"role":"group","children":[2,3]},{"id":2,"role":"textbox","label":"Port","value":"80a"\#(field)},{"id":3,"role":"listbox","label":"Hosts"\#(list)}]"#, focus: 2)
+            return stage.posted.filter { $0.contains("Invalid") || $0.contains("Busy") }
+        }
+        func value(_ id: UInt32, _ attribute: NSAccessibility.Attribute) throws -> Any? {
+            let element = try XCTUnwrap(stage.presenter.element(id)), value = element.accessibilityAttributeValue(attribute)
+            XCTAssertEqual(element.accessibilityAttributeNames().contains(attribute), value != nil, "\(id) \(attribute.rawValue)")
+            return value
+        }
+        XCTAssertEqual(try show(), [])
+        for id: UInt32 in [2, 3] {
+            XCTAssertEqual(try value(id, invalid) as? String, "false")
+            XCTAssertEqual(try value(id, busy) as? Bool, false)
+        }
+        // Only something with rows can have several of them selected.
+        XCTAssertEqual(try value(3, multiselectable) as? Bool, false)
+        XCTAssertNil(try value(2, multiselectable))
+
+        XCTAssertEqual(try show(field: #","invalid":true"#), ["2 InvalidStatusChanged"])
+        XCTAssertEqual(try value(2, invalid) as? String, "true")
+        XCTAssertEqual(try value(3, invalid) as? String, "false")
+        // It's still invalid, which isn't news.
+        XCTAssertEqual(try show(field: #","invalid":true"#, list: #","busy":true,"multiselectable":true"#), ["3 ElementBusyChanged"])
+        XCTAssertEqual(try value(3, busy) as? Bool, true)
+        XCTAssertEqual(try value(2, busy) as? Bool, false)
+        XCTAssertEqual(try value(3, multiselectable) as? Bool, true)
+
+        XCTAssertEqual(try show().sorted(), ["2 InvalidStatusChanged", "3 ElementBusyChanged"])
+        XCTAssertEqual(try value(2, invalid) as? String, "false")
+        XCTAssertEqual(try value(3, busy) as? Bool, false)
+        XCTAssertEqual(try value(3, multiselectable) as? Bool, false)
+    }
+
     func testAStatusWaitsForTheFocusToMove() throws {
         let stage = Stage()
         stage.listen()

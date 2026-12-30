@@ -179,14 +179,25 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
         node.menuItemMark.map { [.init(rawValue: kAXMenuItemMarkCharAttribute): $0] } ?? [:]
     }
 
+    /// States that AppKit has no methods for, by the names that browsers use. There's
+    /// none for `readonly`: a field is read-only if its value can't be set.
+    private var states: [NSAccessibility.Attribute: Any] {
+        var states: [NSAccessibility.Attribute: Any] = [
+            .init(rawValue: "AXInvalid"): node.invalid ? "true" : "false",
+            .init(rawValue: "AXElementBusy"): node.busy,
+        ]
+        if hasRows { states[.init(rawValue: "AXIsMultiSelectable")] = node.multiselectable }
+        return states
+    }
+
     @available(macOS, deprecated: 10.10)
     override func accessibilityAttributeNames() -> [NSAccessibility.Attribute] {
-        super.accessibilityAttributeNames() + position.keys + mark.keys
+        super.accessibilityAttributeNames() + position.keys + mark.keys + states.keys
     }
 
     @available(macOS, deprecated: 10.10)
     override func accessibilityAttributeValue(_ attribute: NSAccessibility.Attribute) -> Any? {
-        position[attribute] ?? mark[attribute] ?? super.accessibilityAttributeValue(attribute)
+        position[attribute] ?? mark[attribute] ?? states[attribute] ?? super.accessibilityAttributeValue(attribute)
     }
     override func accessibilityPlaceholderValue() -> String? { node.placeholder }
     override func isAccessibilityEnabled() -> Bool { !node.disabled }
