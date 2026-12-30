@@ -647,6 +647,31 @@ final class SemanticTreeTests: XCTestCase {
         XCTAssertEqual(try value(3, multiselectable) as? Bool, false)
     }
 
+    func testNumbersToSetAreNotPercentages() throws {
+        let stage = Stage()
+        func said(_ role: String, _ num: String, _ fields: String = "") throws -> String? {
+            try stage.show(nodes: #"[{"id":1,"role":"group","children":[2]},{"id":2,"role":"\#(role)","label":"Hours","num":\#(num),"min":-10,"max":20000\#(fields)}]"#, focus: 2)
+            let element = try XCTUnwrap(stage.presenter.element(2))
+            // The number and its limits are there too, whatever the text is.
+            XCTAssertEqual((element.accessibilityValue() as? NSNumber)?.doubleValue, Double(num), role)
+            XCTAssertEqual((element.accessibilityMinValue() as? NSNumber)?.doubleValue, -10, role)
+            XCTAssertEqual((element.accessibilityMaxValue() as? NSNumber)?.doubleValue, 20000, role)
+            return element.accessibilityValueDescription()
+        }
+        for role in ["spinbutton", "slider"] {
+            for number in ["7", "0", "-5", "2.5", "12000"] {
+                XCTAssertEqual(try said(role, number), number, role)
+            }
+            XCTAssertEqual(try said(role, "7.0"), "7", role)
+            XCTAssertEqual(try said(role, "0.30000000000000004"), "0.3", role)
+            XCTAssertEqual(try said(role, "7", #","value":"7 in the morning""#), "7 in the morning", role)
+        }
+        for role in ["progressbar", "meter"] {
+            XCTAssertNil(try said(role, "3"), role)
+            XCTAssertEqual(try said(role, "3", #","value":"3 of 10 files""#), "3 of 10 files", role)
+        }
+    }
+
     func testAStatusWaitsForTheFocusToMove() throws {
         let stage = Stage()
         stage.listen()
