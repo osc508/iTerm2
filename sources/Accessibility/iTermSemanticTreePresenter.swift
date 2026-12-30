@@ -418,6 +418,10 @@ class SemanticTreePresenter: NSObject {
     private var latest: SemanticTreeSnapshot?
     private var announcements: [SemanticTreeAnnouncement] = []
     private var elements: [UInt32: SemanticTreeElement] = [:]
+    /// How often the focus has moved, and what live regions said as it did, until
+    /// VoiceOver has begun on the focused element.
+    private var focusMoves = 0
+    private var held: [UInt32: String] = [:]
     /// Those that something asked about since the last update.
     private var tables: [UInt32: SemanticTable] = [:]
     /// The cell that has the focus, or had it last.
@@ -801,12 +805,16 @@ class SemanticTreePresenter: NSObject {
             old: old, oldElements: oldElements, oldNodes: oldNodes, oldShown: oldShown,
             oldFocus: oldFocus, oldItem: oldItem
         )
+        let moved = old != nil && sameProgram && focused !== oldFocus && sessionIsFocused
+        if !sameProgram { held = [:] }
+        if moved { hold(from: oldText) }
         introduce(from: oldWhereabouts)
+        if moved { sayHeldLater() }
         if !sameProgram { renames = SemanticRenames() }
         announceRenames()
         let ticked = focused.map { $0 === oldFocus && $0.node.checked != oldNodes[$0.node.id]?.checked } ?? false
         let opening = sameProgram ? focused.flatMap { $0 === oldFocus ? openingWord(for: $0.node, before: oldNodes[$0.node.id]) : nil } : nil
-        announceChanges(from: old == nil || !sameProgram ? nil : oldText, oldItem: oldItem, ticked: ticked, opening: opening)
+        announceChanges(from: old == nil || !sameProgram ? nil : oldText, oldItem: oldItem, moved: moved, ticked: ticked, opening: opening)
         announceRequests()
     }
 
@@ -1004,7 +1012,7 @@ class SemanticTreePresenter: NSObject {
         // VoiceOver cuts off an announcement when it starts on the element that
         // has the focus. One that comes once it has started waits its turn. After
         // 300 ms it sometimes says nothing.
-        later(0.15) { [weak self, weak focus] in
+        later(0.15) { [weak self, weak focus, focusMoves] in
             guard let self else { return }
             var parts = [said?()]
             if repeats, let focus, focused === focus { parts = [text(of: focus.node), focus.node.help] + parts }
@@ -1012,6 +1020,7 @@ class SemanticTreePresenter: NSObject {
                 parts += [text(of: item.node), item.node.help]
                 if let text = textsAtUser()[item.node.id] { renames.saying(item.node.id, text, now: now()) }
             }
+            if self.focusMoves == focusMoves { parts += takeHeld() }
             let text = parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
             // VoiceOver starts on its hint for the item, which would come first.
             if !text.isEmpty { announce(text, assertive: repeats) }
@@ -1122,10 +1131,41 @@ class SemanticTreePresenter: NSObject {
             .joined(separator: ", ")
     }
 
+    /// Choosing something in a menu closes it, so the focus moves in the same
+    /// update as a status says what happened. VoiceOver would cut that off to say
+    /// what has the focus now, so it waits until VoiceOver has begun on that. If
+    /// the focus moves on before then, it waits again. It goes into one
+    /// announcement with the name of the place that the focus is in now, as
+    /// VoiceOver only says the last of two.
+    private func hold(from old: [UInt32: String]) {
+        focusMoves += 1
+        for (id, text) in liveText() where !text.isEmpty && old[id] != text && elements[id]?.node.liveness == .polite {
+            held[id] = text
+        }
+    }
+
+    /// Goes after `introduce`, which takes what's held along if it has something to say.
+    private func sayHeldLater() {
+        guard !held.isEmpty else { return }
+        later(0.15) { [weak self, focusMoves] in
+            guard let self, self.focusMoves == focusMoves else { return }
+            let text = takeHeld().joined(separator: ", ")
+            if !text.isEmpty { announce(text, assertive: false) }
+        }
+    }
+
+    /// What's held and still true. Each is only said once.
+    private func takeHeld() -> [String] {
+        let live = liveText()
+        defer { held = [:] }
+        return held.sorted { $0.key < $1.key }.filter { live[$0.key] == $0.value }.map(\.value)
+    }
+
     /// Announce live regions that say something new. What was already there
-    /// when the program appeared isn't news, unless it's an alert. `ticked` is
-    /// whether the focused element was checked or unchecked at the same time.
-    private func announceChanges(from old: [UInt32: String]?, oldItem: SemanticTreeElement?, ticked: Bool, opening: String?) {
+    /// when the program appeared isn't news, unless it's an alert. `moved` is
+    /// whether the focus moved at the same time, and `ticked` whether the
+    /// focused element was checked or unchecked.
+    private func announceChanges(from old: [UInt32: String]?, oldItem: SemanticTreeElement?, moved: Bool, ticked: Bool, opening: String?) {
         // Of two announcements at once, VoiceOver only says the last. So what the
         // focused control did goes into the same one as what the program says.
         var opening = opening
@@ -1135,6 +1175,8 @@ class SemanticTreePresenter: NSObject {
         for (id, text) in liveText().sorted(by: { $0.key < $1.key }) where !text.isEmpty {
             let assertive = elements[id]?.node.liveness == .assertive
             if let old { if old[id] == text { continue } } else if !assertive { continue }
+            if moved, !assertive { continue }
+            held[id] = nil
             if let word = opening {
                 opening = nil
                 announce("\(word), \(text)", assertive: assertive)

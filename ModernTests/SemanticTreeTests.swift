@@ -608,6 +608,51 @@ final class SemanticTreeTests: XCTestCase {
         XCTAssertNil(try mark("checkbox", #","checked":true"#))
     }
 
+    func testAStatusWaitsForTheFocusToMove() throws {
+        let stage = Stage()
+        stage.listen()
+        func show(_ focus: Int, _ text: String, role: String = "status", menu: String = "File") throws -> [String] {
+            let before = stage.spoken().count
+            try stage.show(nodes: #"[{"id":1,"role":"group","children":[2,3,5]},{"id":2,"role":"button","label":"Actions"},{"id":3,"role":"menu","label":"\#(menu)","children":[4,6]},{"id":4,"role":"menuitem","label":"Open"},{"id":5,"role":"\#(role)","label":"\#(text)"},{"id":6,"role":"menuitem","label":"Save"}]"#, focus: focus)
+            return Array(stage.spoken().dropFirst(before))
+        }
+        func wait(_ seconds: TimeInterval = 1) -> [String] {
+            let before = stage.spoken().count
+            stage.wait(seconds)
+            return Array(stage.spoken().dropFirst(before))
+        }
+        _ = try show(2, "Ready")
+        _ = wait()
+        // After what has the focus now, and once.
+        XCTAssertEqual(try show(4, "Ready"), [])
+        XCTAssertEqual(wait(), ["File"])
+        XCTAssertEqual(try show(2, "Opened"), [])
+        XCTAssertEqual(wait(), ["Opened"])
+        XCTAssertEqual(wait(), [])
+        // In one with the name of the place, as VoiceOver only says the last of two.
+        XCTAssertEqual(try show(4, "Choose"), [])
+        XCTAssertEqual(wait(), ["File, Choose"])
+        // Without a move it's said right away.
+        XCTAssertEqual(try show(4, "Hurry"), ["Hurry"])
+        XCTAssertEqual(wait(), [])
+        // If the focus moves on, it waits again and isn't lost.
+        XCTAssertEqual(try show(6, "Two left"), [])
+        XCTAssertEqual(wait(0.1), [])
+        XCTAssertEqual(try show(4, "Two left"), [])
+        XCTAssertEqual(wait(0.1), [])
+        XCTAssertEqual(wait(), ["Two left"])
+        // One that has changed since isn't said, not even if it changes back.
+        XCTAssertEqual(try show(6, "Saving"), [])
+        XCTAssertEqual(try show(6, "Saved"), ["Saved"])
+        XCTAssertEqual(try show(6, "Saving"), ["Saving"])
+        XCTAssertEqual(wait(), [])
+        // An alert doesn't wait.
+        _ = try show(4, "Fine", role: "alert")
+        _ = wait()
+        XCTAssertEqual(try show(6, "Failed", role: "alert"), ["Failed"])
+        XCTAssertEqual(wait(), [])
+    }
+
     func testCountsWaitForATickedItem() throws {
         let stage = Stage()
         func waits(basil: Bool, thyme: Bool, count: String, focus: Int = 2, role: String = "status") throws -> Bool {
