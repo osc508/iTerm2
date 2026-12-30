@@ -132,11 +132,23 @@ final class SemanticTreeTests: XCTestCase {
         for example in try examples("messages") {
             let name = example["name"] as? String ?? ""
             let (harness, delegate) = makeTerminal()
-            send(start, to: harness)
-            for write in try XCTUnwrap(example["writes"] as? [[String: Any]]) {
+            // Every session has a new key. One as long as the example's fits in its place, also when
+            // it's in several writes, and a sequence that's just too long stays too long.
+            var key = ""
+            while key.utf8.count != exampleKey.utf8.count {
+                send(start, to: harness)
+                key = try XCTUnwrap(delegate.key).parts.map(String.init).joined(separator: ".")
+            }
+            let writes = try XCTUnwrap(example["writes"] as? [[String: Any]])
+            var bytes = Array(writes.map { $0["bytes"] as? String ?? "" }.joined()
+                .replacingOccurrences(of: exampleKey, with: key).utf8)
+            for write in writes {
                 let after = num(write["after"] ?? 0) ?? 0
                 if after > 0 { Thread.sleep(forTimeInterval: after / 1000) }
-                send(write["bytes"] as? String ?? "", to: harness)
+                let count = (write["bytes"] as? String ?? "").utf8.count
+                harness.send(Array(bytes.prefix(count)))
+                harness.sync()
+                bytes.removeFirst(count)
             }
             let expected = try XCTUnwrap(example["expect"] as? [String: Any])
             XCTAssertEqual(delegate.snapshot?.tree?.seq, num(expected["seq"] ?? 0).map { Int($0) }, name)
