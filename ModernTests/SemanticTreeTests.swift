@@ -265,11 +265,14 @@ final class SemanticTreeTests: XCTestCase {
         func listen() {
             window.isReleasedWhenClosed = false
             window.contentView = view
-            presenter.isFocused = { true }
+            presenter.isFocused = { [unowned self] in focused }
             presenter.sinceKey = { [unowned self] in time - keyAt }
             presenter.post = { [unowned self] element, notification, info in
                 if let text = info?[.announcement] as? String { said.append("\(text) @\(Int(((time - keyAt) * 100).rounded()))") }
                 if notification == .selectedChildrenChanged { selected = true }
+                if let element = element as? SemanticTreeElement {
+                    posted.append("\(element.node.id) \(notification.rawValue.replacingOccurrences(of: "AX", with: ""))")
+                }
             }
         }
 
@@ -280,6 +283,9 @@ final class SemanticTreeTests: XCTestCase {
         /// Whether the last update told the platform of another item, which
         /// makes VoiceOver read it right away.
         private(set) var selected = false
+        /// What the last call of `show` told the platform about, as "id name".
+        private(set) var posted: [String] = []
+        var focused = true
 
         func press() { keyAt = time }
 
@@ -288,6 +294,9 @@ final class SemanticTreeTests: XCTestCase {
             wait(seconds)
             return said
         }
+
+        /// What was announced since the last call of `heard`, without the times.
+        func spoken() -> [String] { said.map { $0.components(separatedBy: " @")[0] } }
 
         /// Shows a search field and its results, 20 ms after a key.
         func search(_ value: String, _ items: [(Int, String)], active: Int? = nil, focus: Int = 2, key: Bool = true) throws {
@@ -307,6 +316,7 @@ final class SemanticTreeTests: XCTestCase {
         var waiting: Int { due.count }
 
         func show(nodes: String, focus: Int) throws {
+            posted = []
             let tree = try SemanticTree.applying(SemanticTree.decode(Data(
                 #"{"full":true,"seq":1,"root":1,"focus":\#(focus),"name":"t","nodes":\#(nodes)}"#.utf8)), to: nil)
             presenter.update(SemanticTreeSnapshot(tree: tree, sessionID: 1, acceptsNumericActions: true,
@@ -351,6 +361,231 @@ final class SemanticTreeTests: XCTestCase {
         XCTAssertEqual(plain.platformRole.0, .staticText)
         XCTAssertNil(plain.platformLabel)
         XCTAssertEqual(plain.platformValue as? String, "Basil")
+    }
+
+    /// The ids of a list of elements that assistive technology gets.
+    private func ids(_ elements: [Any]?) -> [UInt32]? {
+        (elements as? [SemanticTreeElement])?.map(\.node.id)
+    }
+
+    func testCellsHaveHeaders() throws {
+        // The same with and without saying where each cell is.
+        for placed in [true, false] {
+            let stage = Stage()
+            func cell(_ id: Int, _ role: String, _ row: Int, _ col: Int) -> String {
+                #"{"id":\#(id),"role":"\#(role)","label":"\#(id)"\#(placed ? #","row":\#(row),"col":\#(col)"# : "")}"#
+            }
+            let cells = [cell(11, "columnheader", 0, 0), cell(12, "columnheader", 0, 1), cell(21, "rowheader", 1, 0),
+                         cell(22, "gridcell", 1, 1), cell(31, "rowheader", 2, 0), cell(32, "gridcell", 2, 1)]
+            try stage.show(nodes: #"[{"id":1,"role":"grid","children":[10,20,30],"rows":3,"cols":2},{"id":10,"role":"row","children":[11,12]},{"id":20,"role":"row","children":[21,22]},{"id":30,"role":"row","children":[31,32]},\#(cells.joined(separator: ","))]"#, focus: 22)
+            func element(_ id: UInt32) throws -> SemanticTreeElement { try XCTUnwrap(stage.presenter.element(id)) }
+            let columns = #selector(SemanticTreeElement.accessibilityColumnHeaderUIElements)
+            let rows = #selector(SemanticTreeElement.accessibilityRowHeaderUIElements)
+            XCTAssertEqual(ids(try element(1).accessibilityColumnHeaderUIElements()), [11, 12])
+            XCTAssertEqual(ids(try element(1).accessibilityRowHeaderUIElements()), [21, 31])
+            XCTAssertEqual(ids(try element(32).accessibilityColumnHeaderUIElements()), [12])
+            XCTAssertEqual(ids(try element(32).accessibilityRowHeaderUIElements()), [31])
+            XCTAssertEqual(ids(try element(31).accessibilityColumnHeaderUIElements()), [11])
+            XCTAssertTrue(try element(32).isAccessibilitySelectorAllowed(columns))
+            XCTAssertTrue(try element(32).isAccessibilitySelectorAllowed(rows))
+            // No header is its own, and rows have none.
+            XCTAssertFalse(try element(31).isAccessibilitySelectorAllowed(rows))
+            XCTAssertFalse(try element(12).isAccessibilitySelectorAllowed(columns))
+            XCTAssertFalse(try element(12).isAccessibilitySelectorAllowed(rows))
+            XCTAssertFalse(try element(30).isAccessibilitySelectorAllowed(columns))
+            XCTAssertEqual(try element(32).accessibilityRowIndexRange(), NSRange(location: 2, length: 1))
+            XCTAssertEqual(try element(32).accessibilityColumnIndexRange(), NSRange(location: 1, length: 1))
+            XCTAssertIdentical(try element(1).accessibilityCell(forColumn: 1, row: 2) as? SemanticTreeElement, try element(32))
+            XCTAssertNil(try element(1).accessibilityCell(forColumn: 2, row: 2))
+        }
+    }
+
+    func testHeadersFollowTheTable() throws {
+        // A long table that has scrolled, two header rows, and a table in a cell.
+        let stage = Stage()
+        func show(_ rows: String, hidden: Bool = false) throws {
+            try stage.show(nodes: #"[{"id":1,"role":"table","children":[\#(rows)],"rows":50001},{"id":2,"role":"rowgroup","children":[10,20]},{"id":10,"role":"row","children":[11,12]},{"id":11,"role":"columnheader"},{"id":12,"role":"columnheader"},{"id":20,"role":"row","children":[21,22]},{"id":21,"role":"columnheader"},{"id":22,"role":"columnheader","hidden":\#(hidden)},{"id":30,"role":"row","children":[31,32],"row":900},{"id":31,"role":"cell"},{"id":32,"role":"cell","children":[40]},{"id":40,"role":"table","children":[41]},{"id":41,"role":"row","children":[42]},{"id":42,"role":"cell"}]"#, focus: 1)
+        }
+        func element(_ id: UInt32) throws -> SemanticTreeElement { try XCTUnwrap(stage.presenter.element(id)) }
+        try show("2,30")
+        XCTAssertEqual(ids(try element(32).accessibilityColumnHeaderUIElements()), [12, 22])
+        XCTAssertEqual(try element(32).accessibilityRowIndexRange().location, 900)
+        XCTAssertEqual(ids(try element(42).accessibilityColumnHeaderUIElements()), [])
+        XCTAssertEqual(ids(try element(1).accessibilityRowHeaderUIElements()), [])
+        try show("2,30", hidden: true)
+        XCTAssertEqual(ids(try element(32).accessibilityColumnHeaderUIElements()), [12])
+        try show("30")
+        XCTAssertEqual(ids(try element(32).accessibilityColumnHeaderUIElements()), [])
+        XCTAssertFalse(try element(32).isAccessibilitySelectorAllowed(#selector(SemanticTreeElement.accessibilityColumnHeaderUIElements)))
+    }
+
+    func testACellComesWithItsNewHeaders() throws {
+        let stage = Stage()
+        stage.listen()
+        func show(_ focus: UInt32, first: Int = 1, email: String = "Email") throws -> [String] {
+            let rows = [first, first + 1].map { row in
+                #"{"id":\#(row)0,"role":"row","row":\#(row),"children":[\#(row)1,\#(row)2,\#(row)3]},{"id":\#(row)1,"role":"rowheader","label":"Name \#(row)"},{"id":\#(row)2,"role":"gridcell","label":"Mail \#(row)"},{"id":\#(row)3,"role":"gridcell","label":"City \#(row)","description":"Capital"}"#
+            }
+            // A header's text can be inside it.
+            try stage.show(nodes: #"[{"id":1,"role":"group","children":[2,9]},{"id":9,"role":"button","label":"Close"},{"id":2,"role":"grid","rows":9,"cols":3,"children":[3,\#(first)0,\#(first + 1)0]},{"id":3,"role":"row","row":0,"children":[4,5,6]},{"id":4,"role":"columnheader","label":"Name"},{"id":5,"role":"columnheader","children":[7]},{"id":7,"role":"text","value":"\#(email)"},{"id":6,"role":"columnheader","label":"City"},\#(rows.joined(separator: ","))]"#, focus: Int(focus))
+            return try content(focus)
+        }
+        func content(_ id: UInt32) throws -> [String] {
+            try XCTUnwrap(stage.presenter.element(id)).accessibilityCustomContent.map(\.value)
+        }
+        XCTAssertEqual(try show(12), ["Email, Name 1"])
+        XCTAssertEqual(try show(13), ["City", "Capital"])
+        stage.wait(0.6)
+        XCTAssertEqual(try show(23), ["Name 2", "Capital"])
+        // Nothing else has them, and they stay for a second after the last move.
+        XCTAssertEqual(try content(12), [])
+        stage.wait(0.6)
+        XCTAssertEqual(try show(23), ["Name 2", "Capital"])
+        stage.wait(0.5)
+        XCTAssertEqual(try show(23), ["Capital"])
+        // A header isn't its own.
+        XCTAssertEqual(try show(21), ["Name"])
+        XCTAssertEqual(try show(11), [])
+        XCTAssertEqual(try show(5), [])
+        // To another row and column at once, and then the header changes.
+        XCTAssertEqual(try show(22), ["Name 2"])
+        XCTAssertEqual(try show(13), ["City, Name 1", "Capital"])
+        XCTAssertEqual(try show(12), ["Email"])
+        XCTAssertEqual(try show(12, email: "Address"), ["Address"])
+        // The table scrolls, and the cell that had the focus is gone.
+        XCTAssertEqual(try show(32, first: 3), ["Email, Name 3"])
+        XCTAssertEqual(try show(42, first: 3), ["Name 4"])
+        // Coming back is like the first time.
+        XCTAssertEqual(try show(9, first: 3), [])
+        XCTAssertEqual(try show(42, first: 3), ["Email, Name 4"])
+        stage.focused = false
+        XCTAssertEqual(try show(42, first: 3), ["Email, Name 4"])
+        stage.focused = true
+        XCTAssertEqual(try show(43, first: 3), ["City, Name 4", "Capital"])
+    }
+
+    func testATableOfNamedRowsIsAnOutline() throws {
+        for named in [true, false] {
+            let stage = Stage()
+            stage.listen()
+            func show(_ current: Int, focus: Int? = nil) throws {
+                let rows = [10, 20].map { id in
+                    #"{"id":\#(id),"role":"row","children":[\#(id + 1)],"selected":\#(id == current)\#(named ? #","label":"Row \#(id)""# : "")},{"id":\#(id + 1),"role":"gridcell","label":"Cell \#(id)"}"#
+                }
+                try stage.show(nodes: #"[{"id":1,"role":"grid","children":[2,10,20],"rows":3,"cols":1},{"id":2,"role":"row","children":[3]},{"id":3,"role":"columnheader","label":"Name"},\#(rows.joined(separator: ","))]"#, focus: focus ?? current)
+            }
+            func element(_ id: UInt32) throws -> SemanticTreeElement { try XCTUnwrap(stage.presenter.element(id)) }
+            try show(10)
+            XCTAssertEqual(try element(1).accessibilityRole(), named ? .outline : .table)
+            XCTAssertEqual(try element(10).accessibilityRole(), .row)
+            XCTAssertEqual(try element(10).accessibilitySubrole(), .tableRow)
+            // The cells stay in the row, with their headers.
+            XCTAssertEqual(ids(try element(10).accessibilityChildren()), [11])
+            XCTAssertEqual(ids(try element(11).accessibilityColumnHeaderUIElements()), [3])
+            XCTAssertIdentical(try element(1).accessibilityCell(forColumn: 0, row: 2) as? SemanticTreeElement, try element(21))
+            // The focus says which row it is, so the selection doesn't have to.
+            try show(20)
+            XCTAssertTrue(stage.posted.contains("20 FocusedUIElementChanged"))
+            XCTAssertEqual(stage.posted.contains("1 SelectedRowsChanged"), !named)
+            XCTAssertEqual(ids(try element(1).accessibilitySelectedRows()), [20])
+            // The row with the focus stays, and another one is selected.
+            try show(10, focus: 20)
+            XCTAssertTrue(stage.posted.contains("1 SelectedRowsChanged"))
+        }
+    }
+
+    /// VoiceOver only says that a row opens or closes if it's directly in the outline.
+    func testNestedRowsAreLikeAFlatList() throws {
+        for grouped in [false, true] {
+            let stage = Stage()
+            stage.listen()
+            func show(open: Bool, current: Int) throws {
+                let inside = !open ? "" : grouped ? "9" : "4,5"
+                let more = !open ? "" : #",{"id":4,"role":"treeitem","label":"button","selected":\#(current == 4)},{"id":5,"role":"treeitem","label":"menu"}"#
+                    + (grouped ? #",{"id":9,"role":"group","children":[4,5]}"# : "")
+                try stage.show(nodes: #"[{"id":1,"role":"tree","label":"Files","children":[2,7]},{"id":2,"role":"treeitem","label":"src","expanded":true,"pos":1,"size":2,"children":[3,6,8]},{"id":3,"role":"treeitem","label":"components","expanded":\#(open),"selected":\#(current == 3),"pos":1,"size":2,"children":[\#(inside)]},{"id":6,"role":"treeitem","label":"app","pos":2,"size":2},{"id":7,"role":"treeitem","label":"README","pos":2,"size":2},{"id":8,"role":"button","label":"Delete"}\#(more)]"#, focus: current)
+            }
+            func element(_ id: UInt32) throws -> SemanticTreeElement { try XCTUnwrap(stage.presenter.element(id)) }
+            try show(open: false, current: 3)
+            XCTAssertEqual(ids(try element(1).accessibilityChildren()), [2, 3, 6, 7])
+            XCTAssertEqual(ids(try element(1).accessibilityRows()), [2, 3, 6, 7])
+            XCTAssertEqual(ids(try element(2).accessibilityChildren()), [8])
+            XCTAssertIdentical(try element(3).accessibilityParent() as? SemanticTreeElement, try element(1))
+            XCTAssertIdentical(try element(8).accessibilityParent() as? SemanticTreeElement, try element(2))
+            try show(open: true, current: 3)
+            XCTAssertTrue(stage.posted.contains("3 RowExpanded"))
+            XCTAssertEqual(ids(try element(1).accessibilityChildren()), [2, 3, 4, 5, 6, 7])
+            XCTAssertEqual(ids(try element(3).accessibilityChildren()), [])
+            XCTAssertEqual(ids(try element(3).accessibilityDisclosedRows() as? [Any]), [4, 5])
+            XCTAssertIdentical(try element(4).accessibilityParent() as? SemanticTreeElement, try element(1))
+            XCTAssertIdentical(try element(4).accessibilityDisclosedByRow() as? SemanticTreeElement, try element(3))
+            XCTAssertEqual(try [2, 3, 4, 7].map { try element($0).accessibilityDisclosureLevel() }, [0, 1, 2, 0])
+            // The program doesn't say how deep they are, and they still do.
+            XCTAssertTrue(try element(4).isAccessibilitySelectorAllowed(#selector(SemanticTreeElement.accessibilityDisclosureLevel)))
+            XCTAssertEqual(try [2, 3, 4, 5, 6, 7].map { try element($0).accessibilityIndex() }, [0, 1, 2, 3, 4, 5])
+            // The outline's selection changes, and not the folder's.
+            try show(open: true, current: 4)
+            XCTAssertTrue(stage.posted.contains("1 SelectedRowsChanged"))
+            XCTAssertFalse(stage.posted.contains("2 SelectedChildrenChanged"))
+            XCTAssertFalse(stage.posted.contains("3 SelectedChildrenChanged"))
+            try show(open: false, current: 3)
+            XCTAssertTrue(stage.posted.contains("3 RowCollapsed"))
+        }
+    }
+
+    /// A button that shows or hides something says so, as in browsers.
+    func testAnythingCanOpenAndClose() throws {
+        for (role, opened, closed) in [("button", "ExpandedChanged", "ExpandedChanged"), ("treeitem", "RowExpanded", "RowCollapsed"), ("row", "RowExpanded", "RowCollapsed")] {
+            let stage = Stage()
+            stage.listen()
+            func show(_ expanded: String) throws -> [String] {
+                try stage.show(nodes: #"[{"id":1,"role":"group","children":[2]},{"id":2,"role":"\#(role)","label":"Details"\#(expanded)}]"#, focus: 2)
+                return stage.posted.filter { $0.contains("xpanded") || $0.contains("ollapsed") }
+            }
+            XCTAssertEqual(try show(#","expanded":false"#), [])
+            XCTAssertEqual(try show(#","expanded":true"#), ["2 \(opened)"])
+            XCTAssertEqual(try show(#","expanded":true"#), [])
+            XCTAssertEqual(try show(#","expanded":false"#), ["2 \(closed)"])
+            // Now it's a button that doesn't open anything.
+            XCTAssertEqual(try show(""), [])
+        }
+    }
+
+    func testOpeningAndClosingIsSaid() throws {
+        let opened = SemanticWords.state("expanded"), closed = SemanticWords.state("collapsed")
+        for (role, value, isSaid) in [("button", "", true), ("link", "", true), ("treeitem", "", false), ("row", "", false), ("combobox", #","value":"b""#, false)] {
+            let stage = Stage()
+            stage.listen()
+            func said(_ expanded: Bool, status: String = "Ready", focus: Int = 2) throws -> [String] {
+                _ = stage.heard(5)
+                try stage.show(nodes: #"[{"id":1,"role":"group","children":[2,3,4]},{"id":2,"role":"\#(role)","label":"Details","expanded":\#(expanded)\#(value)},{"id":3,"role":"button","label":"Other"},{"id":4,"role":"status","label":"\#(status)"}]"#, focus: focus)
+                return stage.spoken()
+            }
+            _ = try said(false)
+            XCTAssertEqual(try said(true), isSaid ? [opened] : [], role)
+            XCTAssertEqual(try said(true), [], role)
+            // VoiceOver only says the last of two, so it's all in one.
+            XCTAssertEqual(try said(false, status: "Closed"), isSaid ? ["\(closed), Closed"] : ["Closed"], role)
+            // Not one that the user isn't at.
+            _ = try said(false, status: "Closed", focus: 3)
+            XCTAssertFalse(try said(true, status: "Closed", focus: 3).contains { $0.contains(opened) }, role)
+        }
+    }
+
+    func testOutlineRowsSayWhichOneTheyAre() throws {
+        let stage = Stage()
+        func places(_ nodes: String) throws -> [[String]] {
+            try stage.show(nodes: "[\(nodes)]", focus: 1)
+            return try [2, 3, 4, 5].map { try XCTUnwrap(stage.presenter.element($0)).accessibilityCustomContent.map(\.value) }
+        }
+        // Rows inside rows, with the places that the program sends.
+        XCTAssertEqual(
+            try places(#"{"id":1,"role":"tree","children":[2,5]},{"id":2,"role":"treeitem","pos":1,"size":2,"children":[3,4]},{"id":3,"role":"treeitem","pos":7,"size":90},{"id":4,"role":"treeitem","pos":8,"size":90,"description":"modified"},{"id":5,"role":"treeitem","pos":2,"size":2}"#),
+            [["1 of 2"], ["7 of 90"], ["modified", "8 of 90"], ["2 of 2"]])
+        // Without them they're counted, the same way in a flat list.
+        let counted = [["1 of 2"], ["1 of 2"], ["2 of 2"], ["2 of 2"]]
+        XCTAssertEqual(try places(#"{"id":1,"role":"tree","children":[2,5]},{"id":2,"role":"treeitem","children":[3,4]},{"id":3,"role":"treeitem"},{"id":4,"role":"treeitem"},{"id":5,"role":"treeitem"}"#), counted)
+        XCTAssertEqual(try places(#"{"id":1,"role":"tree","children":[2,3,4,5]},{"id":2,"role":"treeitem","level":1},{"id":3,"role":"treeitem","level":2},{"id":4,"role":"treeitem","level":2},{"id":5,"role":"treeitem","level":1}"#), counted)
     }
 
     func testCountsWaitForATickedItem() throws {

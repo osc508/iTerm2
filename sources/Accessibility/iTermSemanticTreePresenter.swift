@@ -13,6 +13,12 @@ extension SemanticTree.Node {
         role == "textbox" || role == "searchbox" || (role == "combobox" && (value != nil || sel != nil) && !readonly)
     }
 
+    var isTable: Bool { role == "table" || role == "grid" }
+
+    var isCell: Bool {
+        ["cell", "gridcell", "columnheader", "rowheader"].contains(role)
+    }
+
     var isDialog: Bool {
         role == "dialog" || role == "alertdialog"
     }
@@ -288,6 +294,94 @@ struct SemanticRenames {
     }
 }
 
+/// Where the cells of a table are, and which headers belong to them.
+///
+/// Programs say where a cell is with `row` and `col`, which count from 0. Where
+/// they don't, a cell comes after the one before it. A column header heads every
+/// cell in its column, and a row header every cell in its row. The protocol has
+/// no cells that span several rows or columns.
+struct SemanticTable {
+    struct Cell {
+        let element: SemanticTreeElement
+        let row: Int
+        let col: Int
+
+        var isColumnHeader: Bool { element.node.role == "columnheader" }
+        var isRowHeader: Bool { element.node.role == "rowheader" }
+    }
+
+    private(set) var cells: [Cell] = []
+    private var nextRow = 0
+
+    let id: UInt32
+
+    init(_ table: SemanticTreeElement) {
+        id = table.node.id
+        addRows(in: table)
+    }
+
+    var columnHeaders: [SemanticTreeElement] { cells.filter(\.isColumnHeader).map(\.element) }
+    var rowHeaders: [SemanticTreeElement] { cells.filter(\.isRowHeader).map(\.element) }
+
+    func cell(_ element: SemanticTreeElement) -> Cell? {
+        cells.first { $0.element === element }
+    }
+
+    func cell(row: Int, col: Int) -> SemanticTreeElement? {
+        cells.first { $0.row == row && $0.col == col }?.element
+    }
+
+    func columnHeaders(at col: Int) -> [SemanticTreeElement] {
+        cells.filter { $0.isColumnHeader && $0.col == col }.map(\.element)
+    }
+
+    func rowHeaders(at row: Int) -> [SemanticTreeElement] {
+        cells.filter { $0.isRowHeader && $0.row == row }.map(\.element)
+    }
+
+    /// A header isn't its own, so column headers have no column headers.
+    func columnHeaders(of element: SemanticTreeElement) -> [SemanticTreeElement] {
+        guard let cell = cell(element), !cell.isColumnHeader else { return [] }
+        return columnHeaders(at: cell.col)
+    }
+
+    func rowHeaders(of element: SemanticTreeElement) -> [SemanticTreeElement] {
+        guard let cell = cell(element), !cell.isRowHeader else { return [] }
+        return rowHeaders(at: cell.row)
+    }
+
+    /// Rows may be grouped. What's inside a cell, such as another table, isn't
+    /// part of this one.
+    private mutating func addRows(in element: SemanticTreeElement) {
+        for child in element.elements {
+            switch child.node.role {
+            case "row": addRow(child)
+            case "rowgroup", "group", "generic": addRows(in: child)
+            default: break
+            }
+        }
+    }
+
+    private mutating func addRow(_ element: SemanticTreeElement) {
+        let found = Self.cells(in: element)
+        let row = element.node.row ?? found.lazy.compactMap(\.node.row).first ?? nextRow
+        nextRow = row + 1
+        var nextCol = 0
+        for cell in found {
+            let col = cell.node.col ?? nextCol
+            nextCol = col + 1
+            cells.append(Cell(element: cell, row: cell.node.row ?? row, col: col))
+        }
+    }
+
+    private static func cells(in element: SemanticTreeElement) -> [SemanticTreeElement] {
+        element.elements.flatMap { child -> [SemanticTreeElement] in
+            if child.node.isCell { return [child] }
+            return ["group", "generic"].contains(child.node.role) ? cells(in: child) : []
+        }
+    }
+}
+
 /// What a presenter needs from the text view it works for.
 @objc(iTermSemanticTreePresenterDelegate)
 protocol SemanticTreePresenterDelegate: AnyObject {
@@ -313,6 +407,13 @@ class SemanticTreePresenter: NSObject {
     private var latest: SemanticTreeSnapshot?
     private var announcements: [SemanticTreeAnnouncement] = []
     private var elements: [UInt32: SemanticTreeElement] = [:]
+    /// Those that something asked about since the last update.
+    private var tables: [UInt32: SemanticTable] = [:]
+    /// The cell that has the focus, or had it last.
+    private var cellPlace: CellPlace?
+    /// What to say about it besides what's in it.
+    private var newHeaders: (id: UInt32, text: String)?
+    private var headerMoves = 0
     /// The nodes that aren't hidden, and aren't inside one that is.
     private var shown: Set<UInt32> = []
     private var refreshing = false
@@ -452,6 +553,22 @@ class SemanticTreePresenter: NSObject {
         node.children.compactMap { elements[$0] }.filter { !$0.node.hidden }
     }
 
+    /// The table that an element is, or is a cell of.
+    func table(around element: SemanticTreeElement) -> SemanticTable? {
+        var next = element
+        if element.node.isCell {
+            repeat {
+                guard next !== root, let parent = next.parentID.flatMap({ elements[$0] }), !parent.node.isCell else { return nil }
+                next = parent
+            } while !next.node.isTable
+        }
+        guard next.node.isTable, elements[next.node.id] === next else { return nil }
+        if let table = tables[next.node.id] { return table }
+        let table = SemanticTable(next)
+        tables[next.node.id] = table
+        return table
+    }
+
     /// The dialogs that an element is in, innermost first.
     private func dialogs(around element: SemanticTreeElement?) -> [SemanticTreeElement] {
         var found: [SemanticTreeElement] = []
@@ -551,8 +668,22 @@ class SemanticTreePresenter: NSObject {
                           y: min(max(frame.minY, screen.minY), screen.maxY), width: 0, height: 0)
         }
         let frames = children(of: node).filter { $0.node.bounds != nil }.map { localFrame(of: $0.node) }
-        guard let first = frames.first else { return view.semanticTreeScreenFrame() }
+        guard let first = frames.first else {
+            return boundsAround(node).map { localFrame(of: $0) } ?? view.semanticTreeScreenFrame()
+        }
         return frames.dropFirst().reduce(first) { $0.union($1) }
+    }
+
+    /// The nearest node around this one that says where it is. A table's row often
+    /// does when its cells don't, and an outline around the row says more than one
+    /// around the whole terminal.
+    private func boundsAround(_ node: SemanticTree.Node) -> SemanticTree.Node? {
+        var next = elements[node.id]
+        while let element = next, element.node.id != tree?.root {
+            next = element.parentID.flatMap { elements[$0] }
+            if let next, next.node.bounds != nil { return next.node }
+        }
+        return nil
     }
 
     /// The smallest node at a point on the screen.
@@ -624,6 +755,7 @@ class SemanticTreePresenter: NSObject {
         snapshot = latest
 
         elements = [:]
+        tables = [:]
         for node in (tree?.nodes ?? [:]).values {
             // Programs may give an id to a different control once the old one
             // has gone, which is a new element as far as the platform knows.
@@ -634,6 +766,7 @@ class SemanticTreePresenter: NSObject {
                 elements[node.id] = SemanticTreeElement(presenter: self, node: node)
             }
         }
+        elements.values.forEach { $0.parentID = nil }
         for element in elements.values {
             for child in element.node.children {
                 elements[child]?.parentID = element.node.id
@@ -652,6 +785,7 @@ class SemanticTreePresenter: NSObject {
         } ?? false
         if edited { typedAt = now() }
         suggestion = typedSuggestion(oldFocus: oldFocus, oldItem: oldItem, edited: edited, oldNodes: oldNodes)
+        updateNewHeaders()
         notify(
             old: old, oldElements: oldElements, oldNodes: oldNodes, oldShown: oldShown,
             oldFocus: oldFocus, oldItem: oldItem
@@ -660,7 +794,8 @@ class SemanticTreePresenter: NSObject {
         if !sameProgram { renames = SemanticRenames() }
         announceRenames()
         let ticked = focused.map { $0 === oldFocus && $0.node.checked != oldNodes[$0.node.id]?.checked } ?? false
-        announceChanges(from: old == nil || !sameProgram ? nil : oldText, oldItem: oldItem, ticked: ticked)
+        let opening = sameProgram ? focused.flatMap { $0 === oldFocus ? openingWord(for: $0.node, before: oldNodes[$0.node.id]) : nil } : nil
+        announceChanges(from: old == nil || !sameProgram ? nil : oldText, oldItem: oldItem, ticked: ticked, opening: opening)
         announceRequests()
     }
 
@@ -672,6 +807,60 @@ class SemanticTreePresenter: NSObject {
             guard let self else { return }
             checkingLater = false
             if latest == nil, snapshot != nil { refresh() }
+        }
+    }
+
+    private struct CellPlace {
+        let table: UInt32, id: UInt32, row: Int, col: Int
+        let columnHeaders: String, rowHeaders: String
+    }
+
+    /// The headers to say with a cell that the focus moved to: the column's if
+    /// that's another one than before, the row's if that is, and both for the
+    /// first cell. VoiceOver only says them by itself when its own cursor moves.
+    func newHeaders(of element: SemanticTreeElement) -> String? {
+        newHeaders?.id == element.node.id ? newHeaders?.text : nil
+    }
+
+    private func updateNewHeaders() {
+        // What was said stays while the user is elsewhere, and coming back is
+        // like the first time.
+        guard sessionIsFocused else { return cellPlace = nil }
+        guard let element = focused, element.node.isCell, let table = table(around: element), let cell = table.cell(element) else {
+            cellPlace = nil
+            newHeaders = nil
+            return
+        }
+        func text(_ headers: [SemanticTreeElement]) -> String {
+            headers.map { header in
+                let name = name(of: header.node)
+                return name.isEmpty ? texts([header.node.id]) : name
+            }.filter { !$0.isEmpty }.joined(separator: ", ")
+        }
+        let old = cellPlace?.table == table.id ? cellPlace : nil
+        let now = CellPlace(
+            table: table.id, id: element.node.id, row: cell.row, col: cell.col,
+            columnHeaders: text(table.columnHeaders(at: cell.col)), rowHeaders: text(table.rowHeaders(at: cell.row)))
+        cellPlace = now
+        var newColumn = true, newRow = true
+        if let old {
+            // Rows that come or go can move the cell that the focus was on.
+            let before = elements[old.id].flatMap { table.cell($0) }
+            let moved = old.id != now.id
+            newColumn = moved && (before?.col ?? old.col) != now.col || old.columnHeaders != now.columnHeaders
+            newRow = moved && (before?.row ?? old.row) != now.row || old.rowHeaders != now.rowHeaders
+            if !moved, !newColumn, !newRow { return }
+        }
+        // A header isn't its own.
+        let parts = [newColumn && !cell.isColumnHeader ? now.columnHeaders : "", newRow && !cell.isRowHeader ? now.rowHeaders : ""]
+        newHeaders = (now.id, parts.filter { !$0.isEmpty }.joined(separator: ", "))
+        // VoiceOver asks for them as the focus moves. When its own cursor comes
+        // back to the cell later on, it says the headers itself, and they would
+        // be there twice.
+        headerMoves += 1
+        later(1) { [weak self, headerMoves] in
+            guard let self, self.headerMoves == headerMoves else { return }
+            newHeaders = nil
         }
     }
 
@@ -701,11 +890,16 @@ class SemanticTreePresenter: NSObject {
             if before.platformLabel != now.platformLabel { post(element, .titleChanged, nil) }
             if !isEqual(before.platformValue, now.platformValue) { post(element, .valueChanged, nil) }
             if before.sel != now.sel, now.isTextField || now.sel != nil { post(element, .selectedTextChanged, nil) }
-            if before.expanded != now.expanded, let expanded = now.expanded, now.role == "treeitem" || now.role == "row" {
-                post(element, expanded ? .rowExpanded : .rowCollapsed, nil)
+            if before.expanded != now.expanded, let expanded = now.expanded {
+                // As in browsers, where a button that shows or hides something
+                // sends the last one, which is kAXExpandedChangedNotification.
+                let isRow = now.role == "treeitem" || now.role == "row"
+                post(element, isRow ? expanded ? .rowExpanded : .rowCollapsed : .init(rawValue: "AXExpandedChanged"), nil)
             }
             let selected = selection(of: now, in: nodes)
             if selection(of: before, in: oldNodes) != selected, suggestion == nil || selected != suggestion.map({ [$0.node.id] }) {
+                // VoiceOver would say the row's first cell and then the row, which has the focus.
+                if focused !== oldFocus, let row = focused, row.node.role == "row", element.hasNamedRows, element.contains(row) { continue }
                 post(element, element.hasRows ? .selectedRowsChanged : .selectedChildrenChanged, nil)
             }
         }
@@ -737,7 +931,15 @@ class SemanticTreePresenter: NSObject {
         of node: SemanticTree.Node,
         in nodes: [UInt32: SemanticTree.Node]
     ) -> [UInt32] {
-        node.children.filter { nodes[$0]?.selected == true }
+        // An outline has all of its rows, also the ones inside other rows.
+        guard node.role != "treeitem" else { return [] }
+        var selected: [UInt32] = [], todo = Array(node.children.reversed()), seen = Set<UInt32>()
+        while let id = todo.popLast() {
+            guard seen.insert(id).inserted, let child = nodes[id] else { continue }
+            if child.selected == true { selected.append(id) }
+            if node.role == "tree", ["treeitem", "group", "rowgroup"].contains(child.role) { todo += child.children.reversed() }
+        }
+        return selected
     }
 
     // MARK: Announcements
@@ -912,12 +1114,21 @@ class SemanticTreePresenter: NSObject {
     /// Announce live regions that say something new. What was already there
     /// when the program appeared isn't news, unless it's an alert. `ticked` is
     /// whether the focused element was checked or unchecked at the same time.
-    private func announceChanges(from old: [UInt32: String]?, oldItem: SemanticTreeElement?, ticked: Bool) {
+    private func announceChanges(from old: [UInt32: String]?, oldItem: SemanticTreeElement?, ticked: Bool, opening: String?) {
+        // Of two announcements at once, VoiceOver only says the last. So what the
+        // focused control did goes into the same one as what the program says.
+        var opening = opening
+        defer { if let opening { announce(opening, assertive: false) } }
         let item = focused.flatMap { activeItem(of: $0.node) }
         let itemChanged = item != nil && item !== oldItem
         for (id, text) in liveText().sorted(by: { $0.key < $1.key }) where !text.isEmpty {
             let assertive = elements[id]?.node.liveness == .assertive
             if let old { if old[id] == text { continue } } else if !assertive { continue }
+            if let word = opening {
+                opening = nil
+                announce("\(word), \(text)", assertive: assertive)
+                continue
+            }
             guard itemChanged || ticked, !assertive else {
                 announce(text, assertive: assertive)
                 continue
@@ -934,6 +1145,15 @@ class SemanticTreePresenter: NSObject {
         }
     }
 
+    /// VoiceOver says by itself that a row opens or closes, but nothing for a
+    /// button, not even with the notification that it gets from browsers. In a text
+    /// field with a list, this would talk over what the user types.
+    private func openingWord(for node: SemanticTree.Node, before old: SemanticTree.Node?) -> String? {
+        guard let expanded = node.expanded, let before = old?.expanded, before != expanded,
+              !node.isTextField, node.role != "treeitem", node.role != "row" else { return nil }
+        return SemanticWords.state(expanded ? "expanded" : "collapsed")
+    }
+
     private func announceRequests() {
         let announcements = announcements
         self.announcements = []
@@ -948,6 +1168,21 @@ class SemanticTreePresenter: NSObject {
         let priority: NSAccessibilityPriorityLevel = assertive ? .high : .medium
         post(window, .announcementRequested, [.announcement: text, .priority: priority.rawValue])
     }
+}
+
+/// The words that VoiceOver itself uses for a state, in the user's language.
+enum SemanticWords {
+    private static let all: [String: String] = {
+        // Nothing depends on this file: without it, the words are in English.
+        guard let url = Bundle(path: "/System/Library/PrivateFrameworks/ScreenReader.framework")?
+            .url(forResource: "SCRGeneral", withExtension: "loctable"),
+              let languages = NSDictionary(contentsOf: url) as? [String: Any],
+              let language = Bundle.preferredLocalizations(from: languages.keys.sorted(), forPreferences: Locale.preferredLanguages).first
+        else { return [:] }
+        return (languages[language] as? [String: Any])?.compactMapValues { $0 as? String } ?? [:]
+    }()
+
+    static func state(_ english: String) -> String { all[english] ?? english }
 }
 
 /// Notices when another program gets the terminal, which ends the session of

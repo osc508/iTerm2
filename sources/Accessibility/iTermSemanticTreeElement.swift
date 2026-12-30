@@ -30,12 +30,18 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
         accepts(name) && presenter?.perform(name, data, on: node) == true
     }
 
-    private var elements: [SemanticTreeElement] {
+    var elements: [SemanticTreeElement] {
         presenter?.children(of: node) ?? []
     }
 
     var hasRows: Bool {
         ["listbox", "tree", "table", "grid"].contains(node.role)
+    }
+
+    /// Whether this is a table with rows that have names, so that the user goes from
+    /// row to row and not from cell to cell.
+    var hasNamedRows: Bool {
+        node.isTable && rows.contains { $0.node.role == "row" && !($0.node.label ?? "").isEmpty }
     }
 
     private var isEditableComboBox: Bool { node.role == "combobox" && node.isTextField }
@@ -53,12 +59,53 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
         // doesn't if this is a text field while the user is in the list. While
         // they type it has to be a combo box, or VoiceOver misses letters.
         if isEditableComboBox, presenter?.focused?.node.isItem == true { return .textField }
+        // In a table, VoiceOver outlines the cell whose column has the number of the
+        // focused row, or the whole table. In an outline it's the row, which it
+        // still calls a table row.
+        if hasNamedRows { return .outline }
         return node.platformRole.0
     }
 
     override func accessibilitySubrole() -> NSAccessibility.Subrole? { node.platformRole.1 }
-    override func accessibilityChildren() -> [Any]? { elements }
-    override func accessibilityVisibleChildren() -> [Any]? { elements }
+    override func accessibilityChildren() -> [Any]? { contents }
+    override func accessibilityVisibleChildren() -> [Any]? { contents }
+
+    /// What's inside, with every row of an outline directly in the outline, as in
+    /// the platform's own outlines and in a tree that's sent as a flat list.
+    /// VoiceOver doesn't say that a row opens or closes if it's inside another row.
+    private var contents: [SemanticTreeElement] {
+        if isInBranch { return elements.filter { $0.node.role != "treeitem" && !$0.isOnlyBranch } }
+        return elements.flatMap { $0.node.role == "treeitem" ? [$0] + $0.branch : [$0] }
+    }
+
+    /// The rows inside an outline's row, at any depth. They may be in a group.
+    private var branch: [SemanticTreeElement] {
+        elements.flatMap { child -> [SemanticTreeElement] in
+            if child.node.role == "treeitem" { return [child] + child.branch }
+            return child.isGroup ? child.branch : []
+        }
+    }
+
+    private var isGroup: Bool { ["group", "rowgroup"].contains(node.role) }
+
+    /// A group that's only there to hold an outline's rows has nothing left in it.
+    private var isOnlyBranch: Bool {
+        isGroup && !elements.isEmpty && elements.allSatisfy { $0.node.role == "treeitem" || $0.isOnlyBranch }
+    }
+
+    /// Whether this is an outline's row, or a group in one.
+    private var isInBranch: Bool {
+        node.role == "treeitem" || isGroup && !isRoot && (sentParent?.isInBranch ?? false)
+    }
+
+    /// The parent in the tree that the program sent.
+    private var sentParent: SemanticTreeElement? { isRoot ? nil : parentID.flatMap { presenter?.element($0) } }
+
+    /// The outline's rows that this one is inside of, innermost first.
+    private var rowsOutside: [SemanticTreeElement] {
+        guard node.role == "treeitem" else { return [] }
+        return sequence(first: self) { $0.sentParent.flatMap { $0.isInBranch ? $0 : nil } }.dropFirst().filter { $0.node.role == "treeitem" }
+    }
     override func accessibilityWindow() -> Any? { presenter?.view?.window }
     override func accessibilityTopLevelUIElement() -> Any? { presenter?.view?.window }
     override func accessibilityFrame() -> NSRect { presenter?.frame(of: node) ?? .zero }
@@ -73,7 +120,7 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
 
     override func accessibilityParent() -> Any? {
         if isRoot { return presenter?.view }
-        return parentID.flatMap { presenter?.element($0) }
+        return (rowsOutside.last ?? self).sentParent
     }
 
     override func accessibilityHitTest(_ point: NSPoint) -> Any? {
@@ -98,10 +145,13 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
     /// menus it reads neither at once, so there it's in the label.
     var accessibilityCustomContent: [AXCustomContent]! {
         get {
-            guard !node.isMenuItem, let description = (node.description ?? presenter?.descriptionFromOthers(of: node)), !description.isEmpty else { return [] }
-            let content = AXCustomContent(label: "", value: description)
-            content.importance = .high
-            return [content]
+            guard !node.isMenuItem else { return [] }
+            let description = node.description ?? presenter?.descriptionFromOthers(of: node)
+            return [presenter?.newHeaders(of: self), description, placeInBranch].compactMap { $0 }.filter { !$0.isEmpty }.map {
+                let content = AXCustomContent(label: "", value: $0)
+                content.importance = .high
+                return content
+            }
         }
         set {}
     }
@@ -111,6 +161,17 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
     private var position: [NSAccessibility.Attribute: Int] {
         guard let pos = node.pos, let size = node.size else { return [:] }
         return [.init(rawValue: "AXARIAPosInSet"): pos, .init(rawValue: "AXARIASetSize"): size]
+    }
+
+    /// VoiceOver says which item it is of a list, but not which row of an outline,
+    /// not even if it's told with the attributes above.
+    private var placeInBranch: String? {
+        guard node.role == "treeitem", let (rows, index) = rowsAround else { return nil }
+        if let pos = node.pos, let size = node.size { return "\(pos) of \(size)" }
+        // The rows next to it, up to the ones that are less deep.
+        let before = rows[..<index].reversed().prefix { $0.level >= level }.filter { $0.level == level }.count
+        let after = rows[(index + 1)...].prefix { $0.level >= level }.filter { $0.level == level }.count
+        return "\(before + 1) of \(before + 1 + after)"
     }
 
     @available(macOS, deprecated: 10.10)
@@ -160,7 +221,7 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
     override func setAccessibilityDisclosed(_ disclosed: Bool) { setAccessibilityExpanded(disclosed) }
 
     /// Programs count from 1 and the platform counts from 0.
-    override func accessibilityDisclosureLevel() -> Int { max((node.level ?? 1) - 1, 0) }
+    override func accessibilityDisclosureLevel() -> Int { max(level - 1, 0) }
 
     override func isAccessibilityFocused() -> Bool {
         guard let presenter else { return false }
@@ -193,19 +254,22 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
         }
     }
 
+    func contains(_ row: SemanticTreeElement) -> Bool { rows.contains { $0 === row } }
+
     override func accessibilityVisibleRows() -> [Any]? { accessibilityRows() }
 
     /// The row's place among the others of its tree. Programs may nest rows, or
     /// list them all and say how deep each one is.
     private var rowsAround: (rows: [SemanticTreeElement], index: Int)? {
-        guard node.level != nil else { return nil }
+        guard node.level != nil || node.role == "treeitem" else { return nil }
         var next = accessibilityParent() as? SemanticTreeElement
         while let element = next, !element.hasRows { next = element.accessibilityParent() as? SemanticTreeElement }
         guard let rows = next?.rows, let index = rows.firstIndex(where: { $0 === self }) else { return nil }
         return (rows, index)
     }
 
-    private var level: Int { node.level ?? 1 }
+    /// A program that nests its rows doesn't have to say how deep they are.
+    private var level: Int { node.level ?? rowsOutside.count + 1 }
 
     /// Without these, VoiceOver says that an open folder has 0 items.
     override func accessibilityDisclosedRows() -> Any? {
@@ -227,12 +291,37 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
 
     override func accessibilityIndex() -> Int {
         if let row = node.row { return row }
+        // VoiceOver says this number when a row opens or closes. The position is
+        // only among the rows of the same folder.
+        if node.role == "treeitem", let index = rowsAround?.index { return index }
         if let pos = node.pos, pos > 0 { return pos - 1 }
         return (accessibilityParent() as? SemanticTreeElement)?.elements.firstIndex { $0 === self } ?? 0
     }
 
-    override func accessibilityRowIndexRange() -> NSRange { NSRange(location: node.row ?? 0, length: 1) }
-    override func accessibilityColumnIndexRange() -> NSRange { NSRange(location: node.col ?? 0, length: 1) }
+    private var table: SemanticTable? { presenter?.table(around: self) }
+
+    override func accessibilityRowIndexRange() -> NSRange {
+        NSRange(location: table?.cell(self)?.row ?? node.row ?? 0, length: 1)
+    }
+
+    override func accessibilityColumnIndexRange() -> NSRange {
+        NSRange(location: table?.cell(self)?.col ?? node.col ?? 0, length: 1)
+    }
+
+    /// Browsers give these to a table and to each of its cells, and VoiceOver
+    /// says a cell's when its own cursor gets to another column or row. It doesn't
+    /// when the focus does, so then they're in the custom content.
+    override func accessibilityColumnHeaderUIElements() -> [Any]? {
+        node.isTable ? table?.columnHeaders : table?.columnHeaders(of: self)
+    }
+
+    override func accessibilityRowHeaderUIElements() -> [Any]? {
+        node.isTable ? table?.rowHeaders : table?.rowHeaders(of: self)
+    }
+
+    override func accessibilityCell(forColumn column: Int, row: Int) -> Any? {
+        node.isTable ? table?.cell(row: row, col: column) : nil
+    }
 
     // MARK: Text
 
@@ -357,13 +446,16 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
         case #selector(setAccessibilitySelected(_:)): return false
         case #selector(accessibilityDisclosureLevel), #selector(accessibilityDisclosedRows),
              #selector(accessibilityDisclosedByRow):
-            return node.level != nil
+            return node.level != nil || node.role == "treeitem"
         case #selector(accessibilityRows), #selector(accessibilityVisibleRows),
              #selector(accessibilitySelectedRows), #selector(accessibilityRowCount):
             return hasRows
         case #selector(accessibilityColumnCount): return node.cols != nil
         case #selector(accessibilityRowIndexRange), #selector(accessibilityColumnIndexRange):
             return node.platformRole.0 == .cell
+        case #selector(accessibilityColumnHeaderUIElements): return accessibilityColumnHeaderUIElements()?.isEmpty == false
+        case #selector(accessibilityRowHeaderUIElements): return accessibilityRowHeaderUIElements()?.isEmpty == false
+        case #selector(accessibilityCell(forColumn:row:)): return node.isTable
         case #selector(accessibilitySelectedTextRange), #selector(accessibilitySelectedText),
              #selector(accessibilityInsertionPointLineNumber), #selector(accessibilityNumberOfCharacters),
              #selector(accessibilityVisibleCharacterRange), #selector(accessibilityString(for:)),
