@@ -174,14 +174,19 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
         return "\(before + 1) of \(before + 1 + after)"
     }
 
+    /// Whether a menu item is checked, the way that ordinary menus and browsers say it.
+    private var mark: [NSAccessibility.Attribute: String] {
+        node.menuItemMark.map { [.init(rawValue: kAXMenuItemMarkCharAttribute): $0] } ?? [:]
+    }
+
     @available(macOS, deprecated: 10.10)
     override func accessibilityAttributeNames() -> [NSAccessibility.Attribute] {
-        super.accessibilityAttributeNames() + position.keys
+        super.accessibilityAttributeNames() + position.keys + mark.keys
     }
 
     @available(macOS, deprecated: 10.10)
     override func accessibilityAttributeValue(_ attribute: NSAccessibility.Attribute) -> Any? {
-        position[attribute] ?? super.accessibilityAttributeValue(attribute)
+        position[attribute] ?? mark[attribute] ?? super.accessibilityAttributeValue(attribute)
     }
     override func accessibilityPlaceholderValue() -> String? { node.placeholder }
     override func isAccessibilityEnabled() -> Bool { !node.disabled }

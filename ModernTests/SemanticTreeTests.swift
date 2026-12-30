@@ -588,6 +588,26 @@ final class SemanticTreeTests: XCTestCase {
         XCTAssertEqual(try places(#"{"id":1,"role":"tree","children":[2,3,4,5]},{"id":2,"role":"treeitem","level":1},{"id":3,"role":"treeitem","level":2},{"id":4,"role":"treeitem","level":2},{"id":5,"role":"treeitem","level":1}"#), counted)
     }
 
+    func testMenuItemsHaveAMarkIfTheyCanBeChecked() throws {
+        let attribute = NSAccessibility.Attribute(rawValue: "AXMenuItemMarkChar")
+        let stage = Stage()
+        func mark(_ role: String, _ checked: String) throws -> String? {
+            try stage.show(nodes: #"[{"id":1,"role":"menu","children":[2]},{"id":2,"role":"\#(role)","label":"Word Wrap"\#(checked)}]"#, focus: 2)
+            let item = try XCTUnwrap(stage.presenter.element(2))
+            let value = item.accessibilityAttributeValue(attribute) as? String
+            XCTAssertEqual(item.accessibilityAttributeNames().contains(attribute), value != nil, role)
+            return value
+        }
+        for role in ["menuitemcheckbox", "menuitemradio"] {
+            XCTAssertEqual(try mark(role, #","checked":true"#), "✓", role)
+            XCTAssertEqual(try mark(role, #","checked":false"#), "", role)
+        }
+        XCTAssertEqual(try mark("menuitemcheckbox", #","checked":"mixed""#), "-")
+        // Others have none: an ordinary item, and what isn't in a menu.
+        XCTAssertNil(try mark("menuitem", ""))
+        XCTAssertNil(try mark("checkbox", #","checked":true"#))
+    }
+
     func testCountsWaitForATickedItem() throws {
         let stage = Stage()
         func waits(basil: Bool, thyme: Bool, count: String, focus: Int = 2, role: String = "status") throws -> Bool {

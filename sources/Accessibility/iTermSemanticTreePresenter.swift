@@ -134,6 +134,17 @@ extension SemanticTree.Node {
 
     var isMenuItem: Bool { platformRole.0 == .menuItem }
 
+    /// The character that a menu shows beside an item that can be checked. It's
+    /// empty beside one that isn't. VoiceOver doesn't read a menu item's value.
+    var menuItemMark: String? {
+        guard isMenuItem, let checked else { return nil }
+        switch checked {
+        case .off: return ""
+        case .on: return "✓"
+        case .mixed: return "-"
+        }
+    }
+
     /// The description and position, for announcements.
     var help: String? {
         var parts = [description].compactMap { $0 }
