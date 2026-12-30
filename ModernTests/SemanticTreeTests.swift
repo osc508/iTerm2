@@ -684,6 +684,38 @@ final class SemanticTreeTests: XCTestCase {
         }
     }
 
+    /// VoiceOver heeds neither the attributes nor the notifications, so the words are
+    /// in the content, and are announced for the element that the user is in.
+    func testErrorsAndBusyStatesAreSaid() throws {
+        let invalid = SemanticWords.invalid, busy = SemanticWords.busy
+        let stage = Stage()
+        stage.listen()
+        func said(_ fields: String = "", status: String = "Ready", focus: Int = 2) throws -> [String] {
+            _ = stage.heard(5)
+            try stage.show(nodes: #"[{"id":1,"role":"group","children":[2,3,4]},{"id":2,"role":"textbox","label":"Port","description":"A number"\#(fields)},{"id":3,"role":"button","label":"Other","invalid":true},{"id":4,"role":"status","label":"\#(status)"}]"#, focus: focus)
+            return stage.spoken()
+        }
+        func content() throws -> [String] { try XCTUnwrap(stage.presenter.element(2)).accessibilityCustomContent.map(\.value) }
+        let both = #","invalid":true,"busy":true"#
+
+        _ = try said()
+        XCTAssertEqual(try content(), ["A number"])
+        XCTAssertEqual(try said(both), ["\(invalid), \(busy)"])
+        XCTAssertEqual(try content(), [invalid, busy, "A number"])
+        // Nothing is said when it ends.
+        XCTAssertEqual(try said(), [])
+        XCTAssertEqual(try content(), ["A number"])
+
+        XCTAssertEqual(try said(#","invalid":true"#), [invalid])
+        XCTAssertEqual(try said(#","invalid":true"#), [])
+        XCTAssertEqual(try said(both), [busy])
+        XCTAssertEqual(try said(), [])
+        // VoiceOver only says the last of two, so it's all in one.
+        XCTAssertEqual(try said(#","invalid":true"#, status: "Not connected: 2 to fix"), ["\(invalid), Not connected: 2 to fix"])
+        // Where the focus moves to, the content says it.
+        XCTAssertFalse(try said(focus: 3).contains { $0.contains(invalid) })
+    }
+
     func testAStatusWaitsForTheFocusToMove() throws {
         let stage = Stage()
         stage.listen()
