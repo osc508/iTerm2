@@ -1090,6 +1090,28 @@ final class SemanticTreeTests: XCTestCase {
         XCTAssertFalse(try show("button", "0,5,20,1", "").isAccessibilitySelectorAllowed(orientation))
     }
 
+    /// The time is up: the button that the user is on turns from Pause into Start.
+    func testAStatusComesWithANewName() throws {
+        for role in ["status", "alert"] {
+            let stage = Stage()
+            stage.listen()
+            func show(_ name: String, _ state: String) throws {
+                try stage.show(nodes: #"[{"id":1,"role":"group","children":[2,3]},{"id":2,"role":"button","label":"\#(name)"},{"id":3,"role":"\#(role)","label":"\#(state)"}]"#, focus: 2)
+            }
+            func heard() -> [String] { stage.heard(2).map { String($0.prefix { $0 != "@" }) } }
+            try show("Pause", "")
+            stage.wait(20)
+            try show("Start", "Your tea is ready")
+            XCTAssertEqual(heard(), ["Start, Your tea is ready "], role)
+            XCTAssertEqual(stage.urgent, role == "alert")
+            stage.wait(20)
+            // The name can change back before it's said.
+            try show("Pause", "Cold")
+            try show("Start", "Cold")
+            XCTAssertEqual(heard(), ["Cold "], role)
+        }
+    }
+
     /// VoiceOver would finish its hint first, which takes seconds.
     func testANewNameInterruptsAfterAKeyPress() throws {
         let stage = Stage()
