@@ -853,11 +853,63 @@ final class SemanticTreeTests: XCTestCase {
         XCTAssertEqual(try show(6, "Saved"), ["Saved"])
         XCTAssertEqual(try show(6, "Saving"), ["Saving"])
         XCTAssertEqual(wait(), [])
-        // An alert doesn't wait.
+        // Nor is an alert lost.
         _ = try show(4, "Fine", role: "alert")
         _ = wait()
-        XCTAssertEqual(try show(6, "Failed", role: "alert"), ["Failed"])
-        XCTAssertEqual(wait(), [])
+        XCTAssertEqual(try show(6, "Failed", role: "alert"), [])
+        XCTAssertEqual(wait(), ["Failed"])
+    }
+
+    /// What a program starts with isn't news, a change inside two live regions is
+    /// said once, and one that comes with a focus move waits for it, even an alert.
+    func testLiveRegions() throws {
+        let stage = Stage()
+        stage.listen()
+        func said(_ line: String, _ upload: String, _ alert: String, focus: Int = 2) throws -> [String] {
+            _ = stage.heard(5)
+            try stage.show(nodes: #"[{"id":1,"role":"group","children":[2,3,4,7]},{"id":2,"role":"button","label":"Birch"},{"id":3,"role":"button","label":"Cedar"},{"id":4,"role":"log","live":"polite","children":[5,6]},{"id":5,"role":"text","label":"\#(line)"},{"id":6,"role":"text","live":"assertive","label":"\#(upload)"},{"id":7,"role":"alert","label":"\#(alert)"}]"#, focus: focus)
+            return stage.spoken()
+        }
+        XCTAssertEqual(try said("Started", "40%", "Offline"), [])
+        XCTAssertEqual(try said("Started", "50%", "Offline"), ["50%"])
+        XCTAssertEqual(try said("Nearly done", "50%", "Offline"), ["Nearly done"])
+        XCTAssertEqual(try said("Nearly done", "50%", "Online", focus: 3), [])
+        stage.wait(0.2)
+        XCTAssertEqual(stage.spoken(), ["Online"])
+        XCTAssertEqual(try said("Nearly done", "50%", "Offline", focus: 3), ["Offline"])
+        // If the focus moves on before then, it isn't lost, and it's said once.
+        XCTAssertEqual(try said("Done", "50%", "Offline"), [])
+        try stage.show(nodes: #"[{"id":1,"role":"group","children":[2,3,4]},{"id":2,"role":"button","label":"Birch"},{"id":3,"role":"button","label":"Cedar"},{"id":4,"role":"log","live":"polite","children":[5]},{"id":5,"role":"text","label":"Done"}]"#, focus: 3)
+        stage.wait(5)
+        XCTAssertEqual(stage.spoken(), ["Done"])
+    }
+
+    /// As browsers say it.
+    func testButtonsSayWhatTheyOpen() throws {
+        let hasPopup = NSAccessibility.Attribute(rawValue: "AXHasPopup"), popupValue = NSAccessibility.Attribute(rawValue: "AXPopupValue")
+        let stage = Stage()
+        for (fields, role, popup) in [
+            (#""role":"button","has_popup":"menu""#, .popUpButton, "menu"), (#""role":"button""#, .button, nil),
+            (#""role":"button","pressed":true,"has_popup":"dialog""#, .checkBox, "dialog"),
+            (#""role":"menuitem","has_popup":"menu""#, .menuItem, "menu"),
+            (#""role":"button","has_popup":"tooltip""#, .button, nil), (#""role":"button","has_popup":true"#, .button, nil),
+        ] as [(String, NSAccessibility.Role, String?)] {
+            try stage.show(nodes: #"[{"id":1,"role":"group","children":[2]},{"id":2,"label":"Sort",\#(fields)}]"#, focus: 1)
+            let element = try XCTUnwrap(stage.presenter.element(2))
+            XCTAssertEqual(element.accessibilityRole(), role, fields)
+            XCTAssertEqual(element.accessibilityAttributeNames().contains(popupValue), popup != nil, fields)
+            XCTAssertEqual(element.accessibilityAttributeValue(hasPopup) as? Bool, popup == nil ? nil : true, fields)
+            XCTAssertEqual(element.accessibilityAttributeValue(popupValue) as? String, popup, fields)
+        }
+    }
+
+    func testOnlySomeElementsCanBePartlyChecked() throws {
+        let stage = Stage()
+        for (role, checked) in [("radio", .off), ("menuitemradio", .off), ("switch", .off), ("checkbox", .mixed), ("menuitemcheckbox", .mixed),
+                                ("option", .mixed), ("treeitem", .mixed)] as [(String, SemanticTree.Checked)] {
+            try stage.show(nodes: #"[{"id":1,"role":"\#(role)","checked":"mixed"}]"#, focus: 1)
+            XCTAssertEqual(stage.presenter.element(1)?.node.checked, checked, role)
+        }
     }
 
     func testCountsWaitForATickedItem() throws {
@@ -1045,7 +1097,7 @@ private func dict(_ n: SemanticTree.Node) -> [String: Any] {
         "multiline": n.multiline, "multiselectable": n.multiselectable, "readonly": n.readonly,
         "labelled_by": n.labelledBy.map { Int($0) }, "described_by": n.describedBy.map { Int($0) }, "controls": n.controls.map { Int($0) }]
     let o: [String: Any?] = ["label": n.label, "value": n.value, "description": n.description, "placeholder": n.placeholder, "selected": n.selected,
-        "checked": n.checked.map { $0 == .mixed ? "mixed" as Any : ($0 == .on) as Any }, "expanded": n.expanded, "pressed": n.pressed,
+        "checked": n.checked.map { $0 == .mixed ? "mixed" as Any : ($0 == .on) as Any }, "expanded": n.expanded, "pressed": n.pressed, "has_popup": n.hasPopup?.rawValue,
         "num": n.num, "min": n.min, "max": n.max, "step": n.step, "pos": n.pos, "size": n.size, "level": n.level, "rows": n.rows, "cols": n.cols,
         "row": n.row, "col": n.col, "live": n.live?.rawValue, "active": n.active.map { Int($0) }, "active_descendant": n.active.map { Int($0) }, "lang": n.lang,
         "sel": n.sel.map { ["anchor": $0.anchor, "focus": $0.focus] }, "selection": n.sel.map { ["anchor": $0.anchor, "focus": $0.focus] }, "bounds": n.bounds.map { [$0.col, $0.row, $0.cols, $0.rows] }]

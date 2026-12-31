@@ -63,7 +63,9 @@ extension SemanticTree.Node {
         case "code": return (.group, .init(rawValue: "AXCodeStyleGroup"))
         case "image": return (.image, nil)
         case "terminal": return (.textArea, nil)
-        case "button": return pressed == nil ? (.button, nil) : (.checkBox, .toggle)
+        case "button":
+            if pressed != nil { return (.checkBox, .toggle) }
+            return (hasPopup == nil ? .button : .popUpButton, nil)
         case "link": return (.link, nil)
         case "checkbox": return (.checkBox, nil)
         case "switch": return (.checkBox, .switch)
@@ -1148,26 +1150,29 @@ class SemanticTreePresenter: NSObject {
     private func liveText() -> [UInt32: String] {
         elements.compactMapValues { element in
             guard element.node.liveness != .off, shown.contains(element.node.id) else { return nil }
-            return text(of: element.node)
+            return text(of: element.node, withLive: false)
         }
     }
 
-    private func text(of node: SemanticTree.Node) -> String {
+    /// What a node and everything in it says, with or without the live regions in
+    /// it, which say what changes in them themselves.
+    private func text(of node: SemanticTree.Node, withLive: Bool = true) -> String {
         let own = [node.label, node.protected ? nil : node.value].compactMap { $0 }
-        return (own + children(of: node).map { text(of: $0.node) })
+        let inside = children(of: node).filter { withLive || $0.node.liveness == .off }
+        return (own + inside.map { text(of: $0.node, withLive: withLive) })
             .filter { !$0.isEmpty }
             .joined(separator: ", ")
     }
 
     /// Choosing something in a menu closes it, so the focus moves in the same
-    /// update as a status says what happened. VoiceOver would cut that off to say
-    /// what has the focus now, so it waits until VoiceOver has begun on that. If
-    /// the focus moves on before then, it waits again. It goes into one
+    /// update as a status or an alert says what happened. VoiceOver would cut that
+    /// off to say what has the focus now, so it waits until VoiceOver has begun on
+    /// that. If the focus moves on before then, it waits again. It goes into one
     /// announcement with the name of the place that the focus is in now, as
     /// VoiceOver only says the last of two.
     private func hold(from old: [UInt32: String]) {
         focusMoves += 1
-        for (id, text) in liveText() where !text.isEmpty && old[id] != text && elements[id]?.node.liveness == .polite {
+        for (id, text) in liveText() where !text.isEmpty && old[id] != text {
             held[id] = text
         }
     }
@@ -1190,9 +1195,8 @@ class SemanticTreePresenter: NSObject {
     }
 
     /// Announce live regions that say something new. What was already there
-    /// when the program appeared isn't news, unless it's an alert. `moved` is
-    /// whether the focus moved at the same time, and `ticked` whether the
-    /// focused element was checked or unchecked.
+    /// when the program appeared isn't news, and what changed as the focus moved
+    /// is held. `ticked` is whether the focused element was checked or unchecked.
     private func announceChanges(from old: [UInt32: String]?, oldItem: SemanticTreeElement?, moved: Bool, ticked: Bool, opening: String?) {
         // Of two announcements at once, VoiceOver only says the last. So what the
         // focused control did goes into the same one as what the program says.
@@ -1200,10 +1204,9 @@ class SemanticTreePresenter: NSObject {
         defer { if let opening { announce(opening, assertive: false) } }
         let item = focused.flatMap { activeItem(of: $0.node) }
         let itemChanged = item != nil && item !== oldItem
-        for (id, text) in liveText().sorted(by: { $0.key < $1.key }) where !text.isEmpty {
+        guard let old, !moved else { return }
+        for (id, text) in liveText().sorted(by: { $0.key < $1.key }) where !text.isEmpty && old[id] != text {
             let assertive = elements[id]?.node.liveness == .assertive
-            if let old { if old[id] == text { continue } } else if !assertive { continue }
-            if moved, !assertive { continue }
             held[id] = nil
             if let word = opening {
                 opening = nil

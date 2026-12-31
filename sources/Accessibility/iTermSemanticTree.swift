@@ -65,6 +65,10 @@ struct SemanticTree {
         var cursor: Int
     }
 
+    enum HasPopup: String {
+        case menu, listbox, tree, grid, dialog
+    }
+
     struct Node {
         var id: UInt32
         var role = "generic"
@@ -79,6 +83,8 @@ struct SemanticTree {
         var checked: Checked?
         var expanded: Bool?
         var pressed: Bool?
+        /// What it opens.
+        var hasPopup: HasPopup?
         var busy = false
         var disabled = false
         var hidden = false
@@ -333,8 +339,10 @@ extension SemanticTree.Node {
         if let checked = raw["checked"]?.bool {
             self.checked = checked ? .on : .off
         } else if raw["checked"]?.string == "mixed" {
-            checked = .mixed
+            // These are either on or off.
+            checked = ["radio", "menuitemradio", "switch"].contains(role) ? .off : .mixed
         }
+        hasPopup = raw["has_popup"]?.string.flatMap(SemanticTree.HasPopup.init(rawValue:))
         busy = bool("busy")
         disabled = bool("disabled")
         hidden = bool("hidden")

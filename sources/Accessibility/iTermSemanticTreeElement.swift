@@ -187,6 +187,10 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
             .init(rawValue: "AXElementBusy"): node.busy,
         ]
         if hasRows { states[.init(rawValue: "AXIsMultiSelectable")] = node.multiselectable }
+        if let popup = node.hasPopup {
+            states[.init(rawValue: "AXHasPopup")] = true
+            states[.init(rawValue: "AXPopupValue")] = popup.rawValue
+        }
         return states
     }
 
