@@ -411,7 +411,7 @@ final class SemanticTreeTests: XCTestCase {
         try stage.show(nodes: "[\(nodes.joined(separator: ","))]".replacingOccurrences(of: "ROLE", with: role).replacingOccurrences(of: "TEXT", with: sent), focus: 2)
         func element(_ id: UInt32) throws -> SemanticTreeElement { try XCTUnwrap(stage.presenter.element(id)) }
         let labels = try [2, 3, 4, 5, 6, 7, 9].map { try element($0).accessibilityLabel() }
-        XCTAssertEqual(labels, [code, "Install, \(code)", "make", "Editor", "Key", "Live", "Build, make"], role)
+        XCTAssertEqual(labels, [code, "Install, \(code)", "make", "Editor", "Key", "Live, make", "Build, make"], role)
         // Its text can still be read by character and line.
         XCTAssertEqual(try element(2).accessibilityValue() as? String, code)
         XCTAssertEqual(try element(2).accessibilityNumberOfCharacters(), code.utf16.count)
@@ -1088,6 +1088,30 @@ final class SemanticTreeTests: XCTestCase {
             XCTAssertNil(bar.accessibilityValueDescription())
         }
         XCTAssertFalse(try show("button", "0,5,20,1", "").isAccessibilitySelectorAllowed(orientation))
+    }
+
+    /// VoiceOver's cursor passes over a group that has a value and no name.
+    func testLiveRegionsAreNamedAfterTheirText() throws {
+        let stage = Stage()
+        stage.listen()
+        func label(_ role: String, _ fields: String) throws -> String? {
+            try stage.show(nodes: #"[{"id":1,"role":"group","children":[2,3]},{"id":2,"role":"\#(role)",\#(fields)},{"id":3,"role":"text","label":"Oven"}]"#, focus: 1)
+            return try XCTUnwrap(stage.presenter.element(2)).accessibilityLabel()
+        }
+        for (role, live) in [("status", ""), ("alert", ""), ("log", #","live":"polite""#), ("timer", #","live":"polite""#), ("group", #","live":"assertive""#)] {
+            XCTAssertEqual(try label(role, #""label":"Ready""# + live), "Ready", role)
+            XCTAssertEqual(try label(role, #""value":"Ready""# + live), "Ready", role)
+            XCTAssertEqual(try label(role, #""label":"State","value":"Ready""# + live), "State, Ready", role)
+            XCTAssertEqual(try label(role, #""label":"State","value":"Ready","protected":true"# + live), "State", role)
+            XCTAssertEqual(try label(role, #""labelled_by":[3],"value":"Ready""# + live), "Oven, Ready", role)
+            // It's announced, so it isn't a new title too.
+            _ = try label(role, #""value":"Ready""# + live)
+            _ = try label(role, #""value":"Done""# + live)
+            XCTAssertEqual(stage.posted, ["2 ValueChanged"], role)
+        }
+        // A static text is read from its value, and a button only has its name.
+        XCTAssertNil(try label("text", #""label":"40%","live":"polite""#))
+        XCTAssertEqual(try label("button", #""label":"Stop","live":"polite""#), "Stop")
     }
 
     /// The time is up: the button that the user is on turns from Pause into Start.

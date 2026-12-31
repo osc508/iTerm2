@@ -112,6 +112,10 @@ extension SemanticTree.Node {
         checked == nil && (role == "text" || role == "option" || liveness != .off)
     }
 
+    /// Whether it's a live region other than a plain text. VoiceOver's cursor passes over a
+    /// group with a value and no name, so these need both.
+    private var isLiveElement: Bool { readsValue && role != "text" && role != "option" }
+
     var platformLabel: String? { withText(ownLabel) }
 
     /// The label without the text that may come after it.
@@ -122,11 +126,12 @@ extension SemanticTree.Node {
 
     var isTextGroup: Bool { ["code", "note", "log", "timer"].contains(role) }
 
-    /// A name with what a piece of code, a note, a log or a timer says after it. They're
+    /// A name with what a piece of code, a note, a log, a timer or a live region says after it. They're
     /// groups on this platform, and VoiceOver reads the name of a group rather than its
     /// text. With a caret, it reads the line that the caret is on.
     func withText(_ name: String?) -> String? {
-        guard isTextGroup, sel == nil, !readsValue,
+        let name = isLiveElement ? label ?? name : name
+        guard isTextGroup || isLiveElement && platformRole.0 == .group, sel == nil,
               let text = platformText, !text.isEmpty else { return name }
         guard let name, !name.isEmpty, name != text else { return text }
         return "\(name), \(text)"
