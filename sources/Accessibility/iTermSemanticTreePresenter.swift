@@ -444,7 +444,7 @@ class SemanticTreePresenter: NSObject {
     /// What to say about it besides what's in it.
     private var newHeaders: (id: UInt32, text: String)?
     private var headerMoves = 0
-    /// The nodes that aren't hidden, and aren't inside one that is.
+    /// The nodes that are shown: all that the root leads to.
     private var shown: Set<UInt32> = []
     private var refreshing = false
     private var queried = false
@@ -549,17 +549,7 @@ class SemanticTreePresenter: NSObject {
 
     /// The node the user is at.
     @objc var focused: SemanticTreeElement? {
-        guard let tree, var element = elements[tree.focus] else { return nil }
-        guard shown.contains(element.node.id) else {
-            // A hidden node can't have the focus, so it goes to the nearest
-            // one around it that's shown.
-            while !shown.contains(element.node.id) {
-                guard element.node.id != tree.root, let parent = element.parentID.flatMap({ elements[$0] })
-                else { return nil }
-                element = parent
-            }
-            return element
-        }
+        guard let tree, let element = elements[tree.focus] else { return nil }
         // A list that keeps the focus itself says which item is current. With
         // a text field it's the field that the user is typing in.
         if !element.node.isTextField, let active = element.node.active, shown.contains(active), let item = elements[active] {
@@ -580,7 +570,7 @@ class SemanticTreePresenter: NSObject {
     }
 
     func children(of node: SemanticTree.Node) -> [SemanticTreeElement] {
-        node.children.compactMap { elements[$0] }.filter { !$0.node.hidden }
+        node.children.compactMap { elements[$0] }
     }
 
     /// The table that an element is, or is a cell of.
@@ -650,7 +640,6 @@ class SemanticTreePresenter: NSObject {
     }
 
     /// The text of the nodes that name one that has no name of its own (§7.7).
-    /// They can be hidden.
     func labelFromOthers(of node: SemanticTree.Node) -> String? {
         node.label == nil && !node.labelledBy.isEmpty ? texts(node.labelledBy) : nil
     }
@@ -805,7 +794,7 @@ class SemanticTreePresenter: NSObject {
         shown = []
         var visit = tree.map { [$0.root] } ?? []
         while let id = visit.popLast() {
-            guard let node = elements[id]?.node, !node.hidden else { continue }
+            guard let node = elements[id]?.node else { continue }
             shown.insert(id)
             visit += node.children
         }

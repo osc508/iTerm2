@@ -87,7 +87,6 @@ struct SemanticTree {
         var hasPopup: HasPopup?
         var busy = false
         var disabled = false
-        var hidden = false
         var required = false
         var invalid = false
         var protected = false
@@ -345,7 +344,6 @@ extension SemanticTree.Node {
         hasPopup = raw["has_popup"]?.string.flatMap(SemanticTree.HasPopup.init(rawValue:))
         busy = bool("busy")
         disabled = bool("disabled")
-        hidden = bool("hidden")
         required = bool("required")
         invalid = bool("invalid")
         multiline = bool("multiline")

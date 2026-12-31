@@ -476,8 +476,8 @@ final class SemanticTreeTests: XCTestCase {
     func testHeadersFollowTheTable() throws {
         // A long table that has scrolled, two header rows, and a table in a cell.
         let stage = Stage()
-        func show(_ rows: String, hidden: Bool = false) throws {
-            try stage.show(nodes: #"[{"id":1,"role":"table","children":[\#(rows)],"rows":50001},{"id":2,"role":"rowgroup","children":[10,20]},{"id":10,"role":"row","children":[11,12]},{"id":11,"role":"columnheader"},{"id":12,"role":"columnheader"},{"id":20,"role":"row","children":[21,22]},{"id":21,"role":"columnheader"},{"id":22,"role":"columnheader","hidden":\#(hidden)},{"id":30,"role":"row","children":[31,32],"row":900},{"id":31,"role":"cell"},{"id":32,"role":"cell","children":[40]},{"id":40,"role":"table","children":[41]},{"id":41,"role":"row","children":[42]},{"id":42,"role":"cell"}]"#, focus: 1)
+        func show(_ rows: String) throws {
+            try stage.show(nodes: #"[{"id":1,"role":"table","children":[\#(rows)],"rows":50001},{"id":2,"role":"rowgroup","children":[10,20]},{"id":10,"role":"row","children":[11,12]},{"id":11,"role":"columnheader"},{"id":12,"role":"columnheader"},{"id":20,"role":"row","children":[21,22]},{"id":21,"role":"columnheader"},{"id":22,"role":"columnheader"},{"id":30,"role":"row","children":[31,32],"row":900},{"id":31,"role":"cell"},{"id":32,"role":"cell","children":[40]},{"id":40,"role":"table","children":[41]},{"id":41,"role":"row","children":[42]},{"id":42,"role":"cell"}]"#, focus: 1)
         }
         func element(_ id: UInt32) throws -> SemanticTreeElement { try XCTUnwrap(stage.presenter.element(id)) }
         try show("2,30")
@@ -485,8 +485,6 @@ final class SemanticTreeTests: XCTestCase {
         XCTAssertEqual(try element(32).accessibilityRowIndexRange().location, 900)
         XCTAssertEqual(ids(try element(42).accessibilityColumnHeaderUIElements()), [])
         XCTAssertEqual(ids(try element(1).accessibilityRowHeaderUIElements()), [])
-        try show("2,30", hidden: true)
-        XCTAssertEqual(ids(try element(32).accessibilityColumnHeaderUIElements()), [12])
         try show("30")
         XCTAssertEqual(ids(try element(32).accessibilityColumnHeaderUIElements()), [])
         XCTAssertFalse(try element(32).isAccessibilitySelectorAllowed(#selector(SemanticTreeElement.accessibilityColumnHeaderUIElements)))
@@ -1093,7 +1091,7 @@ private func b(_ v: Any?) -> Bool? { (v as? NSNumber).flatMap { CFGetTypeID($0) 
 private func dict(_ n: SemanticTree.Node) -> [String: Any] {
     var d: [String: Any] = ["id": Int(n.id), "role": n.role, "children": n.children.map { Int($0) }, "actions": n.actions,
         "custom_actions": n.customActions.map { ["id": $0.id, "label": $0.label] as [String: Any] },
-        "busy": n.busy, "disabled": n.disabled, "hidden": n.hidden, "required": n.required, "invalid": n.invalid, "protected": n.protected, "secret": n.protected,
+        "busy": n.busy, "disabled": n.disabled, "required": n.required, "invalid": n.invalid, "protected": n.protected, "secret": n.protected,
         "multiline": n.multiline, "multiselectable": n.multiselectable, "readonly": n.readonly,
         "labelled_by": n.labelledBy.map { Int($0) }, "described_by": n.describedBy.map { Int($0) }, "controls": n.controls.map { Int($0) }]
     let o: [String: Any?] = ["label": n.label, "value": n.value, "description": n.description, "placeholder": n.placeholder, "selected": n.selected,
