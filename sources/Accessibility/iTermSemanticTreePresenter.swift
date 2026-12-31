@@ -105,9 +105,22 @@ extension SemanticTree.Node {
         checked == nil && (role == "text" || role == "option" || liveness != .off)
     }
 
-    var platformLabel: String? {
+    var platformLabel: String? { withText(ownLabel) }
+
+    /// The label without the text that may come after it.
+    var ownLabel: String? {
         if isMenuItem, let label, let description { return "\(label), \(description)" }
         return value == nil && readsValue ? nil : label
+    }
+
+    /// A name with what a piece of code, a note, a log or a timer says after it. They're
+    /// groups on this platform, and VoiceOver reads the name of a group rather than its
+    /// text. With a caret, it reads the line that the caret is on.
+    func withText(_ name: String?) -> String? {
+        guard ["code", "note", "log", "timer"].contains(role), sel == nil, !readsValue,
+              let text = platformText, !text.isEmpty else { return name }
+        guard let name, !name.isEmpty, name != text else { return text }
+        return "\(name), \(text)"
     }
 
     /// The value as text, for roles that have one.
@@ -911,7 +924,8 @@ class SemanticTreePresenter: NSObject {
             }
             let now = element.node
             if before.children != now.children { layoutChanged = true }
-            if before.platformLabel != now.platformLabel { post(element, .titleChanged, nil) }
+            // A clock that ticks or a log that grows has another value, not another title.
+            if before.ownLabel != now.ownLabel { post(element, .titleChanged, nil) }
             if !isEqual(before.platformValue, now.platformValue) { post(element, .valueChanged, nil) }
             // What's in a field was rejected, or isn't any more, and something started or
             // stopped loading. Browsers post both, and AppKit has no names for them.

@@ -131,7 +131,7 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
 
     override func accessibilityLabel() -> String? {
         guard isRoot, let name = presenter?.snapshot?.tree?.name else {
-            return node.platformLabel ?? presenter?.labelFromOthers(of: node)
+            return presenter?.labelFromOthers(of: node).map { node.withText($0) ?? $0 } ?? node.platformLabel
         }
         // Says whose interface this is, so a program can't pass its own
         // controls off as the terminal's.

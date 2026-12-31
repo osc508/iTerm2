@@ -375,6 +375,65 @@ final class SemanticTreeTests: XCTestCase {
         XCTAssertEqual(plain.platformValue as? String, "Basil")
     }
 
+    /// VoiceOver reads the name of a group, which these are, and not its value.
+    func testCodeNotesLogsAndTimersAreNamedAfterTheirText() throws {
+        for role in ["code", "note", "log", "timer"] { try checkText(of: role) }
+        // Others keep their name.
+        let stage = Stage()
+        try stage.show(nodes: #"[{"id":1,"role":"group","children":[2]},{"id":2,"role":"figure","label":"Chart","value":"Sales"}]"#, focus: 1)
+        XCTAssertEqual(try XCTUnwrap(stage.presenter.element(2)).accessibilityLabel(), "Chart")
+    }
+
+    private func checkText(of role: String) throws {
+        // The others have no line breaks.
+        let sent = ["code", "log"].contains(role) ? #"make\nmake install"# : "make install"
+        let code = sent.replacingOccurrences(of: #"\n"#, with: "\n")
+        let stage = Stage()
+        let nodes = [
+            #"{"id":1,"role":"document","children":[2,3,4,5,6,7,8,9]}"#,
+            #"{"id":2,"role":"ROLE","value":"TEXT"}"#,
+            #"{"id":3,"role":"ROLE","label":"Install","value":"TEXT"}"#,
+            #"{"id":4,"role":"ROLE","label":"make","value":"make"}"#,
+            #"{"id":5,"role":"ROLE","label":"Editor","value":"TEXT","sel":{"anchor":0,"focus":0}}"#,
+            #"{"id":6,"role":"ROLE","label":"Key","value":"hunter2","protected":true}"#,
+            #"{"id":7,"role":"ROLE","label":"Live","value":"make","live":"polite"}"#,
+            #"{"id":8,"role":"text","label":"Build"}"#,
+            #"{"id":9,"role":"ROLE","labelled_by":[8],"value":"make"}"#,
+        ]
+        try stage.show(nodes: "[\(nodes.joined(separator: ","))]".replacingOccurrences(of: "ROLE", with: role).replacingOccurrences(of: "TEXT", with: sent), focus: 2)
+        func element(_ id: UInt32) throws -> SemanticTreeElement { try XCTUnwrap(stage.presenter.element(id)) }
+        let labels = try [2, 3, 4, 5, 6, 7, 9].map { try element($0).accessibilityLabel() }
+        XCTAssertEqual(labels, [code, "Install, \(code)", "make", "Editor", "Key", "Live", "Build, make"], role)
+        // Its text can still be read by character and line.
+        XCTAssertEqual(try element(2).accessibilityValue() as? String, code)
+        XCTAssertEqual(try element(2).accessibilityNumberOfCharacters(), code.utf16.count)
+    }
+
+    /// A clock that ticks and a log that grows would never stop talking.
+    func testTextThatChangesIsNoNewTitle() throws {
+        for role in ["code", "note", "log", "timer"] {
+            for label in ["", #","label":"Name""#] {
+                for focus in [2, 3] {
+                    let stage = Stage()
+                    stage.listen()
+                    func show(_ text: String, _ label: String) throws {
+                        try stage.show(nodes: #"[{"id":1,"role":"group","children":[2,3]},{"id":2,"role":"\#(role)","value":"\#(text)"\#(label)},{"id":3,"role":"button","label":"Other"}]"#, focus: focus)
+                    }
+                    try show("0:01", label)
+                    _ = stage.heard(10)
+                    try show("0:02", label)
+                    XCTAssertEqual(stage.posted, ["2 ValueChanged"], role)
+                    XCTAssertEqual(stage.heard(10), [], role)
+                    let name = try XCTUnwrap(stage.presenter.element(2)).accessibilityLabel()
+                    XCTAssertEqual(name, label.isEmpty ? "0:02" : "Name, 0:02", role)
+                    // A new label still is.
+                    try show("0:02", #","label":"New""#)
+                    XCTAssertEqual(stage.posted, ["2 TitleChanged"], role)
+                }
+            }
+        }
+    }
+
     /// The ids of a list of elements that assistive technology gets.
     private func ids(_ elements: [Any]?) -> [UInt32]? {
         (elements as? [SemanticTreeElement])?.map(\.node.id)
