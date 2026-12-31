@@ -440,7 +440,10 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
         switch attribute {
         case .value: return accepts("set_value")
         case .selectedTextRange: return accepts("set_selection")
-        default: return super.accessibilityIsAttributeSettable(attribute)
+        case .focused: return true
+        case .expanded, .disclosing: return accepts("expand") || accepts("collapse")
+        // NSAccessibilityElement has no such method to call, in spite of its header.
+        default: return false
         }
     }
 

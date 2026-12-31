@@ -679,6 +679,20 @@ final class SemanticTreeTests: XCTestCase {
         XCTAssertNil(try mark("checkbox", #","checked":true"#))
     }
 
+    func testOnlyWhatHasASetterIsSettable() throws {
+        let stage = Stage()
+        func settable(_ fields: String) throws -> [Bool] {
+            try stage.show(nodes: #"[{"id":1,"role":"treeitem","label":"src"\#(fields)}]"#, focus: 1)
+            let element = try XCTUnwrap(stage.presenter.element(1))
+            return ["AXFocused", "AXTitle", "AXNoSuchThing", "AXValue", "AXExpanded", "AXDisclosing"].map {
+                element.accessibilityIsAttributeSettable(.init(rawValue: $0))
+            }
+        }
+        XCTAssertEqual(try settable(""), [true, false, false, false, false, false])
+        XCTAssertEqual(try settable(#","expanded":false,"actions":["expand"]"#), [true, false, false, false, true, true])
+        XCTAssertEqual(try settable(#","actions":["set_value"]"#), [true, false, false, true, false, false])
+    }
+
     func testErrorsAndBusyStatesAreReported() throws {
         let invalid = NSAccessibility.Attribute(rawValue: "AXInvalid"), busy = NSAccessibility.Attribute(rawValue: "AXElementBusy")
         let multiselectable = NSAccessibility.Attribute(rawValue: "AXIsMultiSelectable")
