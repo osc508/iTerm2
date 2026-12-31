@@ -946,7 +946,12 @@ class SemanticTreePresenter: NSObject {
             }
         }
         let focus = focused
-        if layoutChanged {
+        // If what had the focus is gone, as when a menu closes, VoiceOver looks for
+        // another place when the layout changes, and says that instead of the element
+        // that gets the focus: "Files window". The focus is enough to go by then. The
+        // first tree of a program needs both.
+        let closed = focus != nil && focus !== oldFocus && old?.sessionID == snapshot?.sessionID && oldFocus.map { elements[$0.node.id] !== $0 } == true
+        if layoutChanged, !(closed && sessionIsFocused) {
             // Without a place to go to, VoiceOver may look for one itself, and
             // then it sometimes leaves the element that has the focus.
             let destination = focus !== oldFocus && sessionIsFocused ? focus : nil

@@ -284,6 +284,8 @@ final class SemanticTreeTests: XCTestCase {
                 if notification == .selectedChildrenChanged { selected = true }
                 if let element = element as? SemanticTreeElement {
                     posted.append("\(element.node.id) \(notification.rawValue.replacingOccurrences(of: "AX", with: ""))")
+                } else if element is View {
+                    posted.append("view \(notification.rawValue.replacingOccurrences(of: "AX", with: ""))")
                 }
             }
         }
@@ -691,6 +693,30 @@ final class SemanticTreeTests: XCTestCase {
         XCTAssertEqual(try settable(""), [true, false, false, false, false, false])
         XCTAssertEqual(try settable(#","expanded":false,"actions":["expand"]"#), [true, false, false, false, true, true])
         XCTAssertEqual(try settable(#","actions":["set_value"]"#), [true, false, false, true, false, false])
+    }
+
+    func testAClosedMenuOnlyMovesTheFocus() throws {
+        let stage = Stage()
+        stage.listen()
+        func layoutChanges(_ open: Bool, _ focus: Int, more: Bool = false) throws -> Bool {
+            let menu = #",{"id":3,"role":"menu","label":"File","children":[4,5]},{"id":4,"role":"menuitem","label":"Open"},{"id":5,"role":"menuitem","label":"Rename"}"#
+            try stage.show(nodes: #"[{"id":1,"role":"group","children":[2\#(open ? ",3" : "")\#(more ? ",6" : "")]},{"id":2,"role":"menuitem","label":"File"}\#(open ? menu : "")\#(more ? #",{"id":6,"role":"button","label":"New"}"# : "")]"#, focus: focus)
+            return stage.posted.contains("view LayoutChanged")
+        }
+        XCTAssertTrue(try layoutChanges(false, 2), "the first tree")
+        XCTAssertTrue(try layoutChanges(true, 4), "the menu opens")
+        XCTAssertFalse(try layoutChanges(true, 5))
+        XCTAssertFalse(try layoutChanges(false, 2), "what had the focus is gone")
+        XCTAssertTrue(stage.posted.contains("2 FocusedUIElementChanged"))
+        XCTAssertTrue(stage.posted.contains("5 UIElementDestroyed"))
+        // The menu goes while the focus is outside of it, or something new comes.
+        XCTAssertTrue(try layoutChanges(true, 2))
+        XCTAssertTrue(try layoutChanges(false, 2))
+        XCTAssertTrue(try layoutChanges(false, 2, more: true))
+        // Nobody hears of the focus in a terminal that isn't in use.
+        XCTAssertTrue(try layoutChanges(true, 5))
+        stage.focused = false
+        XCTAssertTrue(try layoutChanges(false, 2))
     }
 
     func testErrorsAndBusyStatesAreReported() throws {
