@@ -919,6 +919,17 @@ final class SemanticTreeTests: XCTestCase {
         XCTAssertEqual(try said("4 packed", "Full", asks: [("Hurry", true)], checked: true, focus: 5), [])
         XCTAssertEqual(later(), ["4 packed, Hurry"])
         XCTAssertFalse(stage.urgent)
+        // Programs send an announcement on its own, and the tree that it belongs to right after.
+        _ = try said("4 packed", "Full", checked: true)
+        XCTAssertEqual(try said("4 packed", "Full", asks: [("Synced", false)], checked: true), [])
+        stage.wait(0.02)
+        try stage.show(nodes: #"[{"id":1,"role":"group","children":[2,3,4]},{"id":2,"role":"checkbox","label":"Basil","checked":false},{"id":3,"role":"status","label":"5 packed"},{"id":4,"role":"status","label":"Full"}]"#, focus: 2)
+        XCTAssertEqual(stage.spoken(), [])
+        XCTAssertEqual(later(), ["5 packed, Synced"])
+        // It's said soon if no tree comes.
+        XCTAssertEqual(try said("5 packed", "Full", asks: [("Saved", false)]), [])
+        stage.wait(0.06)
+        XCTAssertEqual(stage.spoken(), ["Saved"])
     }
 
     /// §12.7. The latest text is always said.

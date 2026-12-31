@@ -1267,6 +1267,8 @@ class SemanticTreePresenter: NSObject {
     /// How many announcements of live regions there can be in a second. The rest
     /// are put together (§12.7).
     static let liveLimit = 4
+    /// How long an announcement waits for the tree that it may belong to.
+    private static let treeDelay: TimeInterval = 0.05
 
     /// Decide when to say what waits. Of two announcements at once, VoiceOver only
     /// says the last, so all of it always goes into one.
@@ -1310,6 +1312,11 @@ class SemanticTreePresenter: NSObject {
         // new name would cut that off, so it takes it along. This is only in case it doesn't.
         if !isTyping, let renameDue = renames.due, renameDue - time <= SemanticRenames.gapAfterKey {
             due = max(due, renameDue + 0.02)
+        }
+        // A program that says something about an update sends it on its own, and often first. The
+        // tree that comes right after it would cut it off, so this waits for that and joins it.
+        if !arrived, !changed, held.isEmpty, opening.isEmpty, problem == nil {
+            due = max(due, time + Self.treeDelay)
         }
         // Only when nothing else has to be said, as that comes with it otherwise.
         liveAt.removeAll { time - $0 >= 1 }
