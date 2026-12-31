@@ -1058,6 +1058,38 @@ final class SemanticTreeTests: XCTestCase {
         }
     }
 
+    /// VoiceOver says neither the name nor the number of a splitter.
+    func testSplittersAndScrollBarsWithANumberAreLikeSliders() throws {
+        let stage = Stage()
+        stage.listen()
+        func show(_ role: String, _ bounds: String, _ num: String = #","num":40,"min":20,"max":80"#) throws -> SemanticTreeElement {
+            try stage.show(nodes: #"[{"id":1,"role":"group","children":[2]},{"id":2,"role":"\#(role)","label":"Files","bounds":[\#(bounds)]\#(num)}]"#, focus: 2)
+            return try XCTUnwrap(stage.presenter.element(2))
+        }
+        let orientation = #selector(NSAccessibilityElement.accessibilityOrientation)
+        for (role, name) in [("separator", NSAccessibility.Role.splitter), ("scrollbar", .scrollBar)] {
+            var bar = try show(role, "30,0,1,5")
+            XCTAssertEqual(bar.accessibilityRole(), .slider)
+            XCTAssertEqual(bar.accessibilityRoleDescription(), name.description(with: nil))
+            XCTAssertEqual(bar.accessibilityLabel(), "Files")
+            XCTAssertEqual(bar.accessibilityValueDescription(), "40")
+            XCTAssertEqual(bar.accessibilityOrientation(), .vertical)
+            XCTAssertTrue(bar.isAccessibilitySelectorAllowed(orientation))
+            // It goes along with what it sets.
+            _ = try show(role, "40,0,1,5", #","num":50,"min":20,"max":80"#)
+            XCTAssertEqual(stage.posted.sorted(), ["2 Moved", "2 ValueChanged"])
+            _ = try show(role, "40,0,1,6", #","num":50,"min":20,"max":80"#)
+            XCTAssertEqual(stage.posted.sorted(), ["2 Moved", "2 Resized"])
+            bar = try show(role, "0,5,20,1")
+            XCTAssertEqual(bar.accessibilityOrientation(), .horizontal)
+            // One that only divides.
+            bar = try show(role, "0,5,20,1", "")
+            XCTAssertEqual(bar.accessibilityRole(), name)
+            XCTAssertNil(bar.accessibilityValueDescription())
+        }
+        XCTAssertFalse(try show("button", "0,5,20,1", "").isAccessibilitySelectorAllowed(orientation))
+    }
+
     /// VoiceOver would finish its hint first, which takes seconds.
     func testANewNameInterruptsAfterAKeyPress() throws {
         let stage = Stage()

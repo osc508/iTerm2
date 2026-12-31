@@ -57,7 +57,7 @@ extension SemanticTree.Node {
         case "region": return (.group, .init(rawValue: "AXLandmarkRegion"))
         case "heading": return (.init(rawValue: "AXHeading"), nil)
         case "text": return (.staticText, nil)
-        case "separator": return (.splitter, nil)
+        case "separator": return (isSettable ? .slider : .splitter, nil)
         case "toolbar": return (.toolbar, nil)
         case "document": return (.group, .init(rawValue: "AXDocument"))
         case "log": return (.group, .init(rawValue: "AXApplicationLog"))
@@ -85,7 +85,7 @@ extension SemanticTree.Node {
         case "spinbutton": return (.incrementor, nil)
         case "progressbar": return (.progressIndicator, nil)
         case "meter": return (.levelIndicator, nil)
-        case "scrollbar": return (.scrollBar, nil)
+        case "scrollbar": return (isSettable ? .slider : .scrollBar, nil)
         case "list", "listbox": return (.list, nil)
         // A static text says its value, which can't be both the name and
         // whether it's checked.
@@ -155,6 +155,17 @@ extension SemanticTree.Node {
     }
 
     var isMenuItem: Bool { platformRole.0 == .menuItem }
+
+    /// Whether it's a splitter or a scroll bar with a number. VoiceOver says neither the
+    /// name nor the number of the platform's own splitters, and not the number of
+    /// its scroll bars. It does for a slider, which these are but for what they're called.
+    var isSettable: Bool { (role == "separator" || role == "scrollbar") && num != nil }
+
+    /// Which way it goes. Cells are about twice as tall as they're wide.
+    var orientation: NSAccessibilityOrientation {
+        guard ["separator", "scrollbar", "slider"].contains(role), let bounds else { return .unknown }
+        return bounds.rows * 2 > bounds.cols ? .vertical : .horizontal
+    }
 
     /// The value, where the platform's own value is a state or a level and so
     /// can't say it.
@@ -977,6 +988,12 @@ class SemanticTreePresenter: NSObject {
             if !isEqual(before.platformValue, now.platformValue) { post(element, .valueChanged, nil) }
             // What's in a field was rejected, or isn't any more, and something started or
             // stopped loading. Browsers post both, and AppKit has no names for them.
+            // So that VoiceOver's cursor goes along. Only for the element that it's likely
+            // to be on, because everything moves when a program scrolls.
+            if element === focused, element === oldFocus, let old = before.bounds, let new = now.bounds, old != new {
+                post(element, .moved, nil)
+                if old.cols != new.cols || old.rows != new.rows { post(element, .resized, nil) }
+            }
             if before.invalid != now.invalid { post(element, .init(rawValue: "AXInvalidStatusChanged"), nil) }
             if before.busy != now.busy { post(element, .init(rawValue: "AXElementBusyChanged"), nil) }
             if before.sel != now.sel, now.isTextField || now.sel != nil { post(element, .selectedTextChanged, nil) }
