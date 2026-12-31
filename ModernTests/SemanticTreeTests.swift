@@ -255,7 +255,8 @@ final class SemanticTreeTests: XCTestCase {
         func semanticTreeFrame(column: Int, row: Int, columns: Int, rows: Int) -> NSRect { .zero }
         func semanticTreeScreenFrame() -> NSRect { .zero }
         func semanticTreeSetWanted(_ wanted: Bool) {}
-        func semanticTreePerformAction(_ action: String, data: [String: Any], onNode node: UInt32) {}
+        private(set) var performed: [String] = []
+        func semanticTreePerformAction(_ action: String, data: [String: Any], onNode node: UInt32) { performed.append("\(node) \(action)") }
     }
 
     /// A presenter with a clock that only `wait` moves.
@@ -899,6 +900,16 @@ final class SemanticTreeTests: XCTestCase {
             XCTAssertEqual(element.accessibilityAttributeValue(hasPopup) as? Bool, popup == nil ? nil : true, fields)
             XCTAssertEqual(element.accessibilityAttributeValue(popupValue) as? String, popup, fields)
         }
+    }
+
+    /// VoiceOver's cursor doesn't move the program's focus, so a press does that for what can't be clicked.
+    func testPressingWhatOnlyTakesTheFocusFocusesIt() throws {
+        let stage = Stage()
+        try stage.show(nodes: #"[{"id":1,"role":"group","children":[2,3]},{"id":2,"role":"textbox","label":"Name","actions":["focus"]},{"id":3,"role":"button","label":"OK","actions":["click","focus"]}]"#, focus: 3)
+        let field = try XCTUnwrap(stage.presenter.element(2)), button = try XCTUnwrap(stage.presenter.element(3))
+        XCTAssertTrue(field.accessibilityPerformPress())
+        XCTAssertTrue(button.accessibilityPerformPress())
+        XCTAssertEqual(stage.view.performed, ["2 focus", "3 click"])
     }
 
     func testOnlySomeElementsCanBePartlyChecked() throws {
