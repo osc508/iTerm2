@@ -890,6 +890,23 @@ final class SemanticTreeTests: XCTestCase {
         XCTAssertEqual(stage.spoken(), ["Done"])
     }
 
+    /// VoiceOver doesn't say the name of what's around the element that gets the focus.
+    func testNamedPlacesAreSaidOnTheWayIn() throws {
+        for role in ["group", "figure", "tabpanel"] {
+            let stage = Stage()
+            stage.listen()
+            func said(_ focus: Int) throws -> [String] {
+                _ = stage.heard(5)
+                try stage.show(nodes: #"[{"id":1,"role":"group","children":[2,3]},{"id":2,"role":"button","label":"Start"},{"id":3,"role":"\#(role)","label":"Visitors","children":[4]},{"id":4,"role":"list","children":[5,6]},{"id":5,"role":"listitem","label":"Monday"},{"id":6,"role":"listitem","label":"Tuesday"}]"#, focus: focus)
+                stage.wait(2)
+                return stage.spoken()
+            }
+            XCTAssertEqual(try said(2), [], role)
+            XCTAssertEqual(try said(5), ["Visitors"], role)
+            XCTAssertEqual(try said(6), [], role)
+        }
+    }
+
     /// VoiceOver only says the last of several at once.
     func testWhatComesAtOnceIsOneAnnouncement() throws {
         let stage = Stage()
