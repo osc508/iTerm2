@@ -1206,9 +1206,9 @@ final class SemanticTreeTests: XCTestCase {
         // Not a count by itself, nor with another item's state.
         XCTAssertFalse(try waits(basil: true, thyme: false, count: "one packed"))
         XCTAssertFalse(try waits(basil: true, thyme: true, count: "2 packed"))
-        // An alert doesn't wait.
+        // An alert would cut "checked" off as well, so it waits, but not without a tick.
         XCTAssertFalse(try waits(basil: true, thyme: true, count: "Full", role: "alert"))
-        XCTAssertFalse(try waits(basil: false, thyme: true, count: "Not full", role: "alert"))
+        XCTAssertTrue(try waits(basil: false, thyme: true, count: "Not full", role: "alert"))
     }
 
     func testAComboBoxIsATextFieldWhileTheUserIsInItsList() throws {
