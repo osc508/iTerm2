@@ -437,6 +437,7 @@ final class SemanticTreeTests: XCTestCase {
                     // A new label still is.
                     try show("0:02", #","label":"New""#)
                     XCTAssertEqual(stage.posted, ["2 TitleChanged"], role)
+                    XCTAssertEqual(stage.heard(10).map { $0.prefix(5) }, focus == 2 ? ["New @"] : [], role)
                 }
             }
         }

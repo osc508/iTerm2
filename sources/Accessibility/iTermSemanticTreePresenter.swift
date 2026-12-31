@@ -120,11 +120,13 @@ extension SemanticTree.Node {
         return value == nil && readsValue ? nil : label
     }
 
+    var isTextGroup: Bool { ["code", "note", "log", "timer"].contains(role) }
+
     /// A name with what a piece of code, a note, a log or a timer says after it. They're
     /// groups on this platform, and VoiceOver reads the name of a group rather than its
     /// text. With a caret, it reads the line that the caret is on.
     func withText(_ name: String?) -> String? {
-        guard ["code", "note", "log", "timer"].contains(role), sel == nil, !readsValue,
+        guard isTextGroup, sel == nil, !readsValue,
               let text = platformText, !text.isEmpty else { return name }
         guard let name, !name.isEmpty, name != text else { return text }
         return "\(name), \(text)"
@@ -1140,9 +1142,11 @@ class SemanticTreePresenter: NSObject {
         var texts: [UInt32: SemanticRenames.Text] = [:]
         for element in [focus, activeItem(of: focus.node)].compactMap({ $0 }) where !isLive(element) {
             let node = element.node
+            // The text of a log or a clock changes without being said, so it isn't news
+            // along with a new name either.
             texts[node.id] = .init(
                 role: node.role, name: name(of: node),
-                value: node.isTextField || node.protected || node.num != nil ? nil : node.value,
+                value: node.isTextField || node.isTextGroup || node.protected || node.num != nil ? nil : node.value,
                 description: description(of: node), help: help(of: node))
         }
         return texts
