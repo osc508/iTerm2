@@ -130,6 +130,9 @@ class SemanticTreeSession: NSObject {
     private var resynchronizing = false
     private var badTrees = 0
     private var announcedAt: [TimeInterval] = []
+    /// The latest of those that were too many. It's sent on once a second has
+    /// passed since the first of them (§12.7).
+    private var lateAnnouncement: SemanticTreeAnnouncement?
 
     @objc var enabled: Bool { sessionID != 0 }
     private let question = SemanticTreeQuestion()
@@ -192,6 +195,7 @@ class SemanticTreeSession: NSObject {
         stopWaiting()
         badTrees = 0
         announcedAt = []
+        lateAnnouncement = nil
         publish()
     }
 
@@ -241,6 +245,14 @@ class SemanticTreeSession: NSObject {
     @objc func poll() {
         guard enabled else { return }
         if let first = held.first, now() - first.at >= Self.maxHold { flush() }
+        if lateAnnouncement != nil {
+            let wait = announcementWait(at: now())
+            if wait > 0.001 {
+                schedule?(wait)
+            } else {
+                publish(takeLateAnnouncement(at: now()))
+            }
+        }
         guard let retryAt else { return }
         let left = retryAt - now()
         if left > 0.001 {
@@ -348,10 +360,30 @@ class SemanticTreeSession: NSObject {
             log("discarded an announcement")
             return
         }
-        announcedAt.removeAll { message.at - $0 >= 1 }
-        guard announcedAt.count < Self.announcementsPerSecond else { return }
-        announcedAt.append(message.at)
-        announcements.append(.init(text: text, assertive: message.payload["priority"]?.string == "assertive"))
+        let announcement = SemanticTreeAnnouncement(text: text, assertive: message.payload["priority"]?.string == "assertive")
+        if announcementWait(at: message.at) <= 0 { announcements += takeLateAnnouncement(at: message.at) }
+        let wait = announcementWait(at: message.at)
+        guard wait > 0 else {
+            announcedAt.append(message.at)
+            announcements.append(announcement)
+            return
+        }
+        // Only the latest is news.
+        if lateAnnouncement == nil { schedule?(wait) }
+        lateAnnouncement = announcement
+    }
+
+    /// How long until there can be another one.
+    private func announcementWait(at time: TimeInterval) -> TimeInterval {
+        announcedAt.removeAll { time - $0 >= 1 }
+        return announcedAt.count < Self.announcementsPerSecond ? 0 : announcedAt[0] + 1 - time
+    }
+
+    private func takeLateAnnouncement(at time: TimeInterval) -> [SemanticTreeAnnouncement] {
+        guard let late = lateAnnouncement else { return [] }
+        lateAnnouncement = nil
+        announcedAt.append(time)
+        return [late]
     }
 
     private func publish(_ announcements: [SemanticTreeAnnouncement] = []) {

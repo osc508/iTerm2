@@ -281,7 +281,10 @@ final class SemanticTreeTests: XCTestCase {
             presenter.isFocused = { [unowned self] in focused }
             presenter.sinceKey = { [unowned self] in time - keyAt }
             presenter.post = { [unowned self] element, notification, info in
-                if let text = info?[.announcement] as? String { said.append("\(text) @\(Int(((time - keyAt) * 100).rounded()))") }
+                if let text = info?[.announcement] as? String {
+                    urgent = info?[.priority] as? Int == NSAccessibilityPriorityLevel.high.rawValue
+                    said.append("\(text) @\(Int(((time - keyAt) * 100).rounded()))")
+                }
                 if notification == .selectedChildrenChanged { selected = true }
                 if let element = element as? SemanticTreeElement {
                     posted.append("\(element.node.id) \(notification.rawValue.replacingOccurrences(of: "AX", with: ""))")
@@ -295,6 +298,8 @@ final class SemanticTreeTests: XCTestCase {
         private var keyAt: TimeInterval = 0
         /// Each with how long after the last key, in hundredths of a second.
         private var said: [String] = []
+        /// Whether the last announcement cut off what was being said.
+        private(set) var urgent = false
         /// Whether the last update told the platform of another item, which
         /// makes VoiceOver read it right away.
         private(set) var selected = false
@@ -330,12 +335,12 @@ final class SemanticTreeTests: XCTestCase {
         /// How many things wait for their time.
         var waiting: Int { due.count }
 
-        func show(nodes: String, focus: Int) throws {
+        func show(nodes: String, focus: Int, asks: [(String, Bool)] = []) throws {
             posted = []
             let tree = try SemanticTree.applying(SemanticTree.decode(Data(
                 #"{"full":true,"seq":1,"root":1,"focus":\#(focus),"name":"t","nodes":\#(nodes)}"#.utf8)), to: nil)
             presenter.update(SemanticTreeSnapshot(tree: tree, sessionID: 1, acceptsNumericActions: true,
-                                                  acceptsTextActions: true, cursorRow: 0), announcements: [])
+                                                  acceptsTextActions: true, cursorRow: 0), announcements: asks.map { SemanticTreeAnnouncement(text: $0.0, assertive: $0.1) })
             presenter.refresh()
         }
 
@@ -849,7 +854,8 @@ final class SemanticTreeTests: XCTestCase {
         XCTAssertEqual(wait(), ["Two left"])
         // One that has changed since isn't said, not even if it changes back.
         XCTAssertEqual(try show(6, "Saving"), [])
-        XCTAssertEqual(try show(6, "Saved"), ["Saved"])
+        XCTAssertEqual(try show(6, "Saved"), [])
+        XCTAssertEqual(wait(), ["Saved"])
         XCTAssertEqual(try show(6, "Saving"), ["Saving"])
         XCTAssertEqual(wait(), [])
         // Nor is an alert lost.
@@ -881,6 +887,193 @@ final class SemanticTreeTests: XCTestCase {
         try stage.show(nodes: #"[{"id":1,"role":"group","children":[2,3,4]},{"id":2,"role":"button","label":"Birch"},{"id":3,"role":"button","label":"Cedar"},{"id":4,"role":"log","live":"polite","children":[5]},{"id":5,"role":"text","label":"Done"}]"#, focus: 3)
         stage.wait(5)
         XCTAssertEqual(stage.spoken(), ["Done"])
+    }
+
+    /// VoiceOver only says the last of several at once.
+    func testWhatComesAtOnceIsOneAnnouncement() throws {
+        let stage = Stage()
+        stage.listen()
+        func said(_ count: String, _ state: String = "Ready", asks: [(String, Bool)] = [], checked: Bool = false, focus: Int = 2, role: String = "status") throws -> [String] {
+            _ = stage.heard(5)
+            try stage.show(nodes: #"[{"id":1,"role":"group","children":[2,3,4,5]},{"id":2,"role":"checkbox","label":"Basil","checked":\#(checked)},{"id":3,"role":"status","label":"\#(count)"},{"id":4,"role":"\#(role)","label":"\#(state)"},{"id":5,"role":"button","label":"Other"}]"#, focus: focus, asks: asks)
+            return stage.spoken()
+        }
+        func later() -> [String] {
+            stage.wait(1)
+            return stage.spoken()
+        }
+        // What a program says as it starts comes after what has the focus.
+        XCTAssertEqual(try said("0 packed", asks: [("Welcome", false)]), [])
+        XCTAssertEqual(later(), ["Welcome"])
+        XCTAssertEqual(try said("1 packed", "Saved", asks: [("Synced", false), ("Shared", false)]), ["1 packed, Saved, Synced, Shared"])
+        XCTAssertFalse(stage.urgent)
+        // It's urgent if any of it is, and the same words are said once.
+        XCTAssertEqual(try said("2 packed", "Lost", asks: [("Lost", false)], role: "alert"), ["2 packed, Lost"])
+        XCTAssertTrue(stage.urgent)
+        XCTAssertEqual(try said("2 packed", "Found", asks: [("Hurry", true)]), ["Found, Hurry"])
+        XCTAssertTrue(stage.urgent)
+        // All of it waits for "checked", and for an element that gets the focus.
+        XCTAssertEqual(try said("3 packed", "Full", asks: [("Synced", false)], checked: true), [])
+        XCTAssertEqual(later(), ["3 packed, Full, Synced"])
+        XCTAssertEqual(try said("4 packed", "Full", asks: [("Hurry", true)], checked: true, focus: 5), [])
+        XCTAssertEqual(later(), ["4 packed, Hurry"])
+        XCTAssertFalse(stage.urgent)
+    }
+
+    /// §12.7. The latest text is always said.
+    func testLiveRegionsThatChangeAllTheTimeAreLimited() throws {
+        let stage = Stage()
+        stage.listen()
+        func show(_ percent: Int) throws {
+            try stage.show(nodes: #"[{"id":1,"role":"group","children":[2,3]},{"id":2,"role":"button","label":"Stop"},{"id":3,"role":"status","label":"\#(percent)%"}]"#, focus: 2)
+        }
+        try show(0)
+        _ = stage.heard(5)
+        for percent in 1...60 {
+            try show(percent)
+            stage.wait(0.05)
+        }
+        stage.wait(5)
+        // Three seconds.
+        XCTAssertTrue((9...14).contains(stage.spoken().count))
+        XCTAssertEqual(stage.spoken().last, "60%")
+    }
+
+    /// The latest of a burst comes once the second is over, even if the ones before
+    /// it were taken long ago.
+    func testTheLastAnnouncementOfABurstIsNotLost() {
+        let session = SemanticTreeSession()
+        var time = 100.0, polls: [TimeInterval] = [], said: [String] = []
+        session.now = { time }
+        session.makeKey = { SemanticTreeSessionKey(parts: [12345, 54321, 33333]) }
+        session.schedule = { polls.append(time + $0) }
+        session.changed = { said += $1.map(\.text) }
+        func announce(_ text: String) {
+            session.receive("t=announce:k=\(exampleKey);\(Data(#"{"text":"\#(text)"}"#.utf8).base64EncodedString())", hold: false, cursorRow: 0)
+        }
+        func wait(_ seconds: TimeInterval) {
+            let end = time + seconds
+            while let next = polls.min(), next <= end {
+                polls.removeAll { $0 == next }
+                time = next
+                session.poll()
+            }
+            time = end
+        }
+        session.setMode(SemanticTreeSession.sessionMode, on: true, alternateScreen: false)
+        for text in 1...7 { announce("\(text)") }
+        XCTAssertEqual(said, ["1", "2", "3", "4"])
+        wait(0.5)
+        XCTAssertEqual(said.count, 4)
+        wait(0.6)
+        XCTAssertEqual(said, ["1", "2", "3", "4", "7"])
+        wait(5)
+        XCTAssertEqual(said.count, 5)
+        announce("8")
+        XCTAssertEqual(said.last, "8")
+        // Not from a program that has gone.
+        for text in 1...7 { announce("\(text)") }
+        session.end()
+        said = []
+        wait(5)
+        XCTAssertEqual(said, [])
+    }
+
+    /// What's wrong is in the description, which can come from another node.
+    func testTheMessageComesWithTheError() throws {
+        let invalid = SemanticWords.invalid
+        let stage = Stage()
+        stage.listen()
+        func said(_ message: String?, by other: Bool = false, alert: String = "", hint: String = "") throws -> [String] {
+            _ = stage.heard(5)
+            let text = message ?? hint
+            let described = other ? #""described_by":[3]"# : #""description":"\#(text)""#
+            try stage.show(nodes: #"[{"id":1,"role":"group","children":[2,3,4]},{"id":2,"role":"textbox","label":"Port","invalid":\#(message != nil),\#(described)},{"id":3,"role":"text","label":"\#(text)"},{"id":4,"role":"alert","label":"\#(alert)"}]"#, focus: 2)
+            return stage.spoken()
+        }
+        for other in [false, true] {
+            _ = try said(nil, by: other)
+            XCTAssertEqual(try said("Not a number", by: other), ["\(invalid), Not a number"])
+            XCTAssertEqual(try said("Not a number", by: other), [])
+            // The user tried again, and it's something else.
+            XCTAssertEqual(try said("Too high", by: other), ["Too high"])
+            XCTAssertEqual(try said(nil, by: other), [])
+            // An alert says it as well.
+            XCTAssertEqual(try said("Too low", by: other, alert: "Port: Too low"), ["\(invalid), Port: Too low"])
+            XCTAssertEqual(try said(nil, by: other), [])
+        }
+        // A hint isn't what's wrong.
+        XCTAssertEqual(try said(nil, hint: "A number"), [])
+        XCTAssertEqual(try said("A number"), [invalid])
+    }
+
+    /// The platform's value is the state or the level of these.
+    func testAValueBesideAStateIsInTheContent() throws {
+        let stage = Stage()
+        func content(_ fields: String) throws -> [String] {
+            try stage.show(nodes: #"[{"id":1,"label":"Wrap",\#(fields)}]"#, focus: 1)
+            return try XCTUnwrap(stage.presenter.element(1)).accessibilityCustomContent.map(\.value)
+        }
+        for fields in [#""role":"checkbox","checked":true"#, #""role":"button","pressed":false"#, #""role":"tab","selected":true"#, #""role":"heading","level":2"#] {
+            XCTAssertEqual(try content(fields + #","value":"80 columns","description":"For text""#), ["80 columns", "For text"], fields)
+            XCTAssertEqual(try content(fields + #","value":"Wrap""#), [], fields)
+        }
+        // The platform says it itself.
+        XCTAssertEqual(try content(#""role":"textbox","value":"80 columns""#), [])
+        // VoiceOver reads neither the value nor the content of a menu item.
+        try stage.show(nodes: #"[{"id":1,"role":"menu","children":[2]},{"id":2,"role":"menuitemcheckbox","label":"Wrap","value":"80","description":"For text","checked":true}]"#, focus: 1)
+        XCTAssertEqual(stage.presenter.element(2)?.accessibilityLabel(), "Wrap, 80, For text")
+    }
+
+    func testNamesFromOthersAreReported() throws {
+        let stage = Stage()
+        stage.listen()
+        func show(_ name: String) throws -> Bool {
+            try stage.show(nodes: #"[{"id":1,"role":"group","labelled_by":[2],"children":[2,3]},{"id":2,"role":"text","label":"\#(name)"},{"id":3,"role":"textbox","value":"","labelled_by":[2]}]"#, focus: 3)
+            XCTAssertEqual(stage.presenter.element(3)?.accessibilityLabel(), name)
+            XCTAssertEqual(stage.presenter.root?.accessibilityLabel(), "t, \(name)")
+            return stage.posted.contains("3 TitleChanged")
+        }
+        XCTAssertFalse(try show("Server"))
+        XCTAssertTrue(try show("Host"))
+        XCTAssertFalse(try show("Host"))
+    }
+
+    /// Without this, VoiceOver doesn't follow the caret in a field that the program
+    /// lets nobody else change.
+    func testFieldsToTypeInAreSettable() throws {
+        let stage = Stage()
+        for (fields, settable, placeholder) in [
+            (#""role":"textbox","placeholder":"Name""#, true, "Name"), (#""role":"searchbox","value":"a","placeholder":"Name""#, true, nil),
+            (#""role":"textbox","readonly":true"#, false, nil), (#""role":"textbox","disabled":true"#, false, nil),
+            (#""role":"combobox","value":"a""#, false, nil), (#""role":"combobox","value":"a","actions":["set_value","set_selection"]"#, true, nil),
+            (#""role":"text","value":"a""#, false, nil),
+        ] as [(String, Bool, String?)] {
+            try stage.show(nodes: #"[{"id":1,"label":"Search",\#(fields)}]"#, focus: 1)
+            let element = try XCTUnwrap(stage.presenter.element(1))
+            XCTAssertEqual(element.accessibilityIsAttributeSettable(.value), settable, fields)
+            XCTAssertEqual(element.accessibilityIsAttributeSettable(.selectedTextRange), settable, fields)
+            XCTAssertEqual(element.accessibilityPlaceholderValue(), placeholder, fields)
+        }
+    }
+
+    /// VoiceOver would finish its hint first, which takes seconds.
+    func testANewNameInterruptsAfterAKeyPress() throws {
+        let stage = Stage()
+        stage.listen()
+        func isUrgent(_ label: String, key: Bool = true, pressed: Bool = false) throws -> Bool {
+            stage.wait(10)
+            if key { stage.press() }
+            try stage.show(nodes: #"[{"id":1,"role":"button","label":"\#(label)","pressed":\#(pressed)}]"#, focus: 1)
+            XCTAssertEqual(stage.heard(1).count, 1)
+            return stage.urgent
+        }
+        try stage.show(nodes: #"[{"id":1,"role":"button","label":"Play","pressed":false}]"#, focus: 1)
+        XCTAssertTrue(try isUrgent("Pause"))
+        // One that changes by itself waits its turn, and so does one that would cut
+        // off what else the key did.
+        XCTAssertFalse(try isUrgent("Play", key: false))
+        XCTAssertFalse(try isUrgent("Pause", pressed: true))
     }
 
     /// As browsers say it.
@@ -923,6 +1116,7 @@ final class SemanticTreeTests: XCTestCase {
 
     func testCountsWaitForATickedItem() throws {
         let stage = Stage()
+        stage.listen()
         func waits(basil: Bool, thyme: Bool, count: String, focus: Int = 2, role: String = "status") throws -> Bool {
             stage.wait(10)
             try stage.show(nodes: #"[{"id":1,"role":"listbox","children":[2,3,4]},{"id":2,"role":"option","label":"Basil","checked":\#(basil)},{"id":3,"role":"option","label":"Thyme","checked":\#(thyme)},{"id":4,"role":"\#(role)","label":"\#(count)"}]"#, focus: focus)
@@ -1057,7 +1251,7 @@ final class SemanticTreeTests: XCTestCase {
         try show("s", 11, 5)
         XCTAssertEqual(stage.heard(0.1), [])
         try show("sk", 12, 2)
-        XCTAssertEqual(stage.heard(5), ["item 12 @25", "2 results @30"])
+        XCTAssertEqual(stage.heard(5), ["item 12, 2 results @25"])
     }
 
     func testNextProgramTakesOver() throws {

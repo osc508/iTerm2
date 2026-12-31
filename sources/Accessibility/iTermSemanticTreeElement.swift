@@ -130,12 +130,11 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
     // MARK: Contents
 
     override func accessibilityLabel() -> String? {
-        guard isRoot, let name = presenter?.snapshot?.tree?.name else {
-            return presenter?.labelFromOthers(of: node).map { node.withText($0) ?? $0 } ?? node.platformLabel
-        }
+        let names = presenter?.labelFromOthers(of: node)
+        guard isRoot, let name = presenter?.snapshot?.tree?.name else { return names.map { node.withText($0) ?? $0 } ?? node.platformLabel }
         // Says whose interface this is, so a program can't pass its own
         // controls off as the terminal's.
-        guard let label = node.label, label != name else { return name }
+        guard let label = node.label ?? names, label != name else { return name }
         return "\(name), \(label)"
     }
 
@@ -147,7 +146,7 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
         get {
             guard !node.isMenuItem else { return [] }
             let description = node.description ?? presenter?.descriptionFromOthers(of: node)
-            return ([presenter?.newHeaders(of: self)] + SemanticWords.problems(of: node) + [description, placeInBranch]).compactMap { $0 }.filter { !$0.isEmpty }.map {
+            return ([presenter?.newHeaders(of: self)] + SemanticWords.problems(of: node) + [node.valueBesideState, description, placeInBranch]).compactMap { $0 }.filter { !$0.isEmpty }.map {
                 let content = AXCustomContent(label: "", value: $0)
                 content.importance = .high
                 return content
@@ -203,7 +202,9 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
     override func accessibilityAttributeValue(_ attribute: NSAccessibility.Attribute) -> Any? {
         position[attribute] ?? mark[attribute] ?? states[attribute] ?? super.accessibilityAttributeValue(attribute)
     }
-    override func accessibilityPlaceholderValue() -> String? { node.placeholder }
+    /// VoiceOver reads this beside the text, although it's only there to see in an
+    /// empty field.
+    override func accessibilityPlaceholderValue() -> String? { (node.value ?? "").isEmpty ? node.placeholder : nil }
     override func isAccessibilityEnabled() -> Bool { !node.disabled }
     override func isAccessibilityRequired() -> Bool { node.required }
     override func accessibilityMinValue() -> Any? { node.min.map(NSNumber.init(value:)) }
@@ -444,11 +445,14 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
     /// The old way to ask, which is the one that assistive technology's
     /// questions go through. It says yes to everything otherwise, and VoiceOver
     /// then calls a text that can only be read "edit text".
+    /// The user can type in a text field even if the program doesn't let assistive
+    /// technology change its text or its caret. As in browsers, both count as
+    /// settable then, or VoiceOver says nothing when the caret moves.
     @available(macOS, deprecated: 10.10)
     override func accessibilityIsAttributeSettable(_ attribute: NSAccessibility.Attribute) -> Bool {
         switch attribute {
-        case .value: return accepts("set_value")
-        case .selectedTextRange: return accepts("set_selection")
+        case .value: return accepts("set_value") || node.isEditable
+        case .selectedTextRange: return accepts("set_selection") || node.isEditable
         case .focused: return true
         case .expanded, .disclosing: return accepts("expand") || accepts("collapse")
         // NSAccessibilityElement has no such method to call, in spite of its header.
