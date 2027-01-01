@@ -769,6 +769,7 @@ const CGFloat PTYTextViewMarginClickGraceWidth = 2.0;
         // keys to decide whether the session should offer to make the scroll wheel
         // send arrow keys.
         [_mouseHandler keyDownTakenAsKeyEquivalent:theEvent];
+        [_semanticTree keyPressed:theEvent.keyCode];
         return YES;
     }
 
@@ -792,6 +793,7 @@ const CGFloat PTYTextViewMarginClickGraceWidth = 2.0;
     [_webQuickLook keyDown];
     _hasAccessibilitySelectedRange = NO;
     [_mouseHandler keyDown:event];
+    [_semanticTree keyPressed:event.keyCode];
     [_keyboardHandler keyDown:event inputContext:self.inputContext];
 }
 

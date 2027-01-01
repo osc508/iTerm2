@@ -285,6 +285,12 @@ final class SemanticTreeTests: XCTestCase {
                     urgent = info?[.priority] as? Int == NSAccessibilityPriorityLevel.high.rawValue
                     said.append("\(text) @\(Int(((time - keyAt) * 100).rounded()))")
                 }
+                if let text = info?[.announcement] as? String { told.append("\"\(text)\"") }
+                if notification == .valueChanged { told.append("value") }
+                if notification == .selectedTextChanged {
+                    let parts = ["AXTextSelectionDirection", "AXTextSelectionGranularity"].compactMap { info?[.init(rawValue: $0)] as? Int }
+                    told.append((["caret"] + parts.map(String.init)).joined(separator: " "))
+                }
                 if notification == .selectedChildrenChanged { selected = true }
                 if let element = element as? SemanticTreeElement {
                     posted.append("\(element.node.id) \(notification.rawValue.replacingOccurrences(of: "AX", with: ""))")
@@ -305,9 +311,29 @@ final class SemanticTreeTests: XCTestCase {
         private(set) var selected = false
         /// What the last call of `show` told the platform about, as "id name".
         private(set) var posted: [String] = []
+        /// What VoiceOver was told about a text and its caret, each with the
+        /// direction and granularity if it has them, and what was announced.
+        private var told: [String] = []
         var focused = true
 
         func press() { keyAt = time }
+
+        /// Presses a key, by its code.
+        func press(_ code: UInt16) {
+            press()
+            presenter.keyPressed(code)
+        }
+
+        func takeTold() -> [String] {
+            defer { told = [] }
+            return told
+        }
+
+        /// Shows a text with lines, and the caret in it.
+        func show(text: String, _ caret: Int, anchor: Int? = nil) throws {
+            let value = text.replacingOccurrences(of: "\n", with: #"\n"#)
+            try show(nodes: #"[{"id":1,"role":"textbox","multiline":true,"value":"\#(value)","sel":{"anchor":\#(anchor ?? caret),"focus":\#(caret)}}]"#, focus: 1)
+        }
 
         func heard(_ seconds: TimeInterval) -> [String] {
             said = []
@@ -363,6 +389,128 @@ final class SemanticTreeTests: XCTestCase {
             }
             time = end
         }
+    }
+
+    private func rows(_ range: ClosedRange<Int>) -> String { range.map { "row \($0)\n" }.joined() }
+
+    private let down: UInt16 = 125, j: UInt16 = 38, enter: UInt16 = 36
+
+    func testCaretMovesSayHowFarTheyWent() throws {
+        let stage = Stage()
+        stage.listen()
+        func put(_ text: String, _ caret: Int, key: UInt16, anchor: Int? = nil) throws -> [String] {
+            stage.wait(5)
+            stage.press(key)
+            _ = stage.takeTold()
+            try stage.show(text: text, caret, anchor: anchor)
+            return stage.takeTold()
+        }
+        _ = try put(rows(1...4), 0, key: down)
+        // A character, a word, and the next line and the one before.
+        XCTAssertEqual(try put(rows(1...4), 1, key: down), ["caret 4 1"])
+        XCTAssertEqual(try put(rows(1...4), 4, key: down), ["caret 4 2"])
+        XCTAssertEqual(try put(rows(1...4), 6, key: down), ["caret 4 3"])
+        XCTAssertEqual(try put(rows(1...4), 0, key: down), ["caret 3 3"])
+        // VoiceOver wouldn't read the line after a longer way, but has to know where the caret is.
+        XCTAssertEqual(try put(rows(1...4), 18, key: down), ["caret", "\"row 4\""])
+        // The next lines scroll in, at the same offset and then at another.
+        XCTAssertEqual(try put(rows(2...5), 18, key: down), ["value", "caret", "\"row 5\""])
+        XCTAssertEqual(try put(rows(1...4), 6, key: down), ["value", "caret", "\"row 2\""])
+        // A page that has nothing in common with the last one.
+        XCTAssertEqual(try put(rows(11...14), 7, key: down), ["value", "caret", "\"row 12\""])
+        // What's selected is left to VoiceOver, and so is typing.
+        XCTAssertEqual(try put(rows(11...14), 10, key: down, anchor: 7), ["caret"])
+        XCTAssertEqual(try put(rows(11...14), 14, key: down), ["caret 4 3"])
+        XCTAssertEqual(try put(rows(11...12) + "xrow 13\n" + rows(14...14), 15, key: 7), ["value", "caret"])
+        // VoiceOver takes a letter for typing, so it wouldn't read the line.
+        _ = try put(rows(1...4), 0, key: down)
+        XCTAssertEqual(try put(rows(1...4), 6, key: j), ["caret", "\"row 2\""])
+        XCTAssertEqual(try put(rows(1...4), 0, key: j), ["caret", "\"row 1\""])
+        XCTAssertEqual(try put(rows(1...4), 1, key: j), ["caret 4 1"])
+        // A new line at the bottom isn't a move.
+        _ = try put(rows(1...4), 23, key: down)
+        XCTAssertEqual(try put(rows(2...4) + "\n", 18, key: enter), ["value", "caret"])
+        // Nobody has pressed a key for this one, so it's the program that does it.
+        stage.wait(60)
+        try stage.show(text: rows(2...4) + "\n", 0)
+        XCTAssertEqual(stage.takeTold(), ["caret"])
+    }
+
+    func testEmptyLinesAreSaid() throws {
+        let stage = Stage()
+        stage.listen()
+        let text = "row 1\n\nrow 3\n"
+        for key in [down, j] {
+            try stage.show(text: text, 0)
+            stage.wait(5)
+            stage.press(key)
+            _ = stage.takeTold()
+            try stage.show(text: text, 6)
+            XCTAssertEqual(stage.takeTold(), ["caret", "\"\(SemanticWords.blank)\""])
+        }
+    }
+
+    func testATextThatScrollsUnderTheCaretIsToldWithTheNextMove() throws {
+        let stage = Stage()
+        stage.listen()
+        try stage.show(text: rows(1...4), 12)
+        stage.wait(5)
+        stage.press(down)
+        _ = stage.takeTold()
+        try stage.show(text: rows(2...5), 6)
+        XCTAssertEqual(stage.takeTold(), [])
+        try stage.show(text: rows(2...5), 12)
+        XCTAssertEqual(stage.takeTold(), ["value", "caret", "\"row 4\""])
+    }
+
+    func testAHeldKeySaysTheFirstLineAndTheLast() throws {
+        let stage = Stage()
+        stage.listen()
+        func hold(_ key: UInt16) throws -> [String] {
+            try stage.show(text: rows(10...13), 0)
+            stage.wait(10)
+            _ = stage.takeTold()
+            // The caret goes down to the last line, and then the text scrolls.
+            for i in 1...30 {
+                stage.press(key)
+                try stage.show(text: rows(10 + max(i - 3, 0)...13 + max(i - 3, 0)), min(i, 3) * 7)
+                stage.wait(0.033)
+            }
+            return stage.takeTold()
+        }
+        XCTAssertEqual(try hold(j), ["caret", "\"row 11\""])
+        stage.wait(0.1)
+        XCTAssertEqual(stage.takeTold(), [])
+        stage.wait(0.1)
+        XCTAssertEqual(stage.takeTold(), ["value", "caret", "\"row 40\""])
+        // Every line has its turn with an arrow key.
+        XCTAssertEqual(try hold(down).filter { $0.hasPrefix("\"") }.count, 27)
+    }
+
+    func testTypingEndsTheWaitOfAMove() throws {
+        let stage = Stage()
+        stage.listen()
+        func moveTwice() throws {
+            try stage.show(text: rows(1...4), 0)
+            stage.wait(10)
+            stage.press(j)
+            try stage.show(text: rows(1...4), 6)
+            stage.wait(0.1)
+            stage.press(j)
+            _ = stage.takeTold()
+            try stage.show(text: rows(1...4), 12)
+            XCTAssertEqual(stage.takeTold(), [])
+        }
+        try moveTwice()
+        try stage.show(text: rows(1...2) + "x" + rows(3...4), 13)
+        XCTAssertEqual(stage.takeTold(), ["value", "caret"])
+        stage.wait(1)
+        XCTAssertEqual(stage.takeTold(), [])
+        // Someone who has gone elsewhere doesn't hear it either.
+        try moveTwice()
+        stage.focused = false
+        stage.wait(1)
+        XCTAssertEqual(stage.takeTold(), [])
     }
 
     func testOptionsSayTheirNameAndWhetherTheyAreChecked() throws {
