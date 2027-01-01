@@ -1183,6 +1183,25 @@ final class SemanticTreeTests: XCTestCase {
         XCTAssertFalse(try isUrgent("Pause", pressed: true))
     }
 
+    /// It tells people which arrow keys to press.
+    func testWhatTheProgramSaysAboutOrientationComesFirst() throws {
+        let orientation = #selector(NSAccessibilityElement.accessibilityOrientation)
+        let stage = Stage()
+        for (fields, want) in [
+            (#""role":"slider","orientation":"vertical""#, .vertical), (#""role":"slider","orientation":"vertical","bounds":[0,0,20,1]"#, .vertical),
+            (#""role":"slider","orientation":"horizontal","bounds":[0,0,1,9]"#, .horizontal), (#""role":"slider","bounds":[0,0,20,1]"#, .horizontal),
+            (#""role":"tablist","orientation":"vertical""#, .vertical), (#""role":"listbox","orientation":"horizontal""#, .horizontal),
+            (#""role":"slider""#, .unknown), (#""role":"tablist","bounds":[0,0,9,9]"#, .unknown),
+            (#""role":"slider","orientation":"undefined""#, .unknown), (#""role":"slider","orientation":true"#, .unknown),
+            (#""role":"button","orientation":"vertical""#, .unknown),
+        ] as [(String, NSAccessibilityOrientation)] {
+            try stage.show(nodes: #"[{"id":1,"role":"group","children":[2]},{"id":2,"label":"Volume",\#(fields)}]"#, focus: 1)
+            let element = try XCTUnwrap(stage.presenter.element(2))
+            XCTAssertEqual(element.accessibilityOrientation(), want, fields)
+            XCTAssertEqual(element.isAccessibilitySelectorAllowed(orientation), want != .unknown, fields)
+        }
+    }
+
     /// As browsers say it.
     func testButtonsSayWhatTheyOpen() throws {
         let hasPopup = NSAccessibility.Attribute(rawValue: "AXHasPopup"), popupValue = NSAccessibility.Attribute(rawValue: "AXPopupValue")
@@ -1408,6 +1427,7 @@ private func dict(_ n: SemanticTree.Node) -> [String: Any] {
         "labelled_by": n.labelledBy.map { Int($0) }, "described_by": n.describedBy.map { Int($0) }, "controls": n.controls.map { Int($0) }]
     let o: [String: Any?] = ["label": n.label, "value": n.value, "description": n.description, "placeholder": n.placeholder, "selected": n.selected,
         "checked": n.checked.map { $0 == .mixed ? "mixed" as Any : ($0 == .on) as Any }, "expanded": n.expanded, "pressed": n.pressed, "has_popup": n.hasPopup?.rawValue,
+        "orientation": n.orientation?.rawValue,
         "num": n.num, "min": n.min, "max": n.max, "step": n.step, "pos": n.pos, "size": n.size, "level": n.level, "rows": n.rows, "cols": n.cols,
         "row": n.row, "col": n.col, "live": n.live?.rawValue, "active": n.active.map { Int($0) }, "active_descendant": n.active.map { Int($0) }, "lang": n.lang,
         "sel": n.sel.map { ["anchor": $0.anchor, "focus": $0.focus] }, "selection": n.sel.map { ["anchor": $0.anchor, "focus": $0.focus] }, "bounds": n.bounds.map { [$0.col, $0.row, $0.cols, $0.rows] }]

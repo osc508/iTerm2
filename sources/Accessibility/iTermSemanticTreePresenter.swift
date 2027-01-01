@@ -166,8 +166,10 @@ extension SemanticTree.Node {
     /// its scroll bars. It does for a slider, which these are but for what they're called.
     var isSettable: Bool { (role == "separator" || role == "scrollbar") && num != nil }
 
-    /// Which way it goes. Cells are about twice as tall as they're wide.
-    var orientation: NSAccessibilityOrientation {
+    /// Which way it goes. If the program doesn't say, the shape does for some. Cells are
+    /// about twice as tall as they're wide.
+    var platformOrientation: NSAccessibilityOrientation {
+        if let orientation { return orientation == .vertical ? .vertical : .horizontal }
         guard ["separator", "scrollbar", "slider"].contains(role), let bounds else { return .unknown }
         return bounds.rows * 2 > bounds.cols ? .vertical : .horizontal
     }

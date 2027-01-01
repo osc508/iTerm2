@@ -69,6 +69,13 @@ struct SemanticTree {
         case menu, listbox, tree, grid, dialog
     }
 
+    enum Orientation: String {
+        case horizontal, vertical
+
+        /// On any other role it means nothing.
+        static let roles: Set = ["slider", "tablist", "toolbar", "menubar", "separator", "scrollbar", "listbox", "menu", "tree", "radiogroup"]
+    }
+
     struct Node {
         var id: UInt32
         var role = "generic"
@@ -85,6 +92,8 @@ struct SemanticTree {
         var pressed: Bool?
         /// What it opens.
         var hasPopup: HasPopup?
+        /// Which way it goes, if the program says so.
+        var orientation: Orientation?
         var busy = false
         var disabled = false
         var required = false
@@ -342,6 +351,9 @@ extension SemanticTree.Node {
             checked = ["radio", "menuitemradio", "switch"].contains(role) ? .off : .mixed
         }
         hasPopup = raw["has_popup"]?.string.flatMap(SemanticTree.HasPopup.init(rawValue:))
+        if SemanticTree.Orientation.roles.contains(role) {
+            orientation = raw["orientation"]?.string.flatMap(SemanticTree.Orientation.init(rawValue:))
+        }
         busy = bool("busy")
         disabled = bool("disabled")
         required = bool("required")
