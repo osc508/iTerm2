@@ -358,6 +358,18 @@ final class SemanticTreeTests: XCTestCase {
             try show(nodes: #"[{"id":1,"role":"group","children":[2,3,90]},{"id":90,"role":"button","label":"Other"},{"id":2,"role":"searchbox","label":"Search","value":"\#(value)","controls":[3]\#(active)},{"id":3,"role":"listbox","label":"Results","children":\#(items.map(\.0))}\#(options.joined())]"#, focus: focus)
         }
 
+        /// Shows something 10 ms after a key or without one, 10 seconds after the
+        /// last, and returns what was announced.
+        func answers(_ key: UInt16?, _ nodes: String, focus: Int) throws -> [String] {
+            wait(10)
+            if let key { press(key) }
+            _ = heard(0.01)
+            posted = []
+            try show(nodes: nodes, focus: focus)
+            wait(1)
+            return spoken()
+        }
+
         /// How many things wait for their time.
         var waiting: Int { due.count }
 
@@ -434,6 +446,84 @@ final class SemanticTreeTests: XCTestCase {
         stage.wait(60)
         try stage.show(text: rows(2...4) + "\n", 0)
         XCTAssertEqual(stage.takeTold(), ["caret"])
+    }
+
+    func testANewDescriptionAnswersAKey() throws {
+        let stage = Stage()
+        stage.listen()
+        func lines(_ text: String, key: UInt16? = 125, focus: Int = 2, role: String = "group", _ fields: String = "") throws -> [String] {
+            try stage.answers(key, #"[{"id":1,"role":"document","children":[2,3]},{"id":2,"role":"\#(role)","label":"Log","description":"\#(text)"\#(fields)},{"id":3,"role":"button","label":"Close"}]"#, focus: focus)
+        }
+        _ = try lines("lines 1 to 8 of 59")
+        XCTAssertEqual(try lines("lines 2 to 9 of 59"), ["lines 2 to 9 of 59"])
+        XCTAssertTrue(stage.urgent)
+        XCTAssertEqual(try lines("lines 2 to 9 of 59"), [])
+        // One that changes by itself, or that the user isn't at, or that VoiceOver reads on arrival.
+        XCTAssertEqual(try lines("lines 3 to 10 of 59", key: nil), [])
+        XCTAssertEqual(try lines("lines 4 to 11 of 59", focus: 3), [])
+        XCTAssertEqual(try lines("lines 5 to 12 of 59"), [])
+        // VoiceOver says what else is new, and what the user types.
+        _ = try lines("loud", role: "slider", #","num":1"#)
+        XCTAssertEqual(try lines("louder", role: "slider", #","num":2"#), [])
+        _ = try lines("2 letters left", key: 0, role: "textbox", #","value":"a""#)
+        XCTAssertEqual(try lines("1 letter left", key: 0, role: "textbox", #","value":"ab""#), [])
+    }
+
+    /// VoiceOver doesn't read the value of a row.
+    func testRowsSayWhetherTheyAreChecked() throws {
+        let stage = Stage()
+        stage.listen()
+        let checked = SemanticWords.state("checked"), unchecked = SemanticWords.state("unchecked")
+        func show(_ state: String, key: UInt16? = 49, role: String, focus: Int = 2, status: String = "") throws -> [String] {
+            try stage.answers(key, #"[{"id":1,"role":"\#(role == "row" ? "table" : "tree")","children":[2,3,4]},{"id":2,"role":"\#(role)","label":"docs","checked":\#(state)},{"id":3,"role":"\#(role)","label":"notes"},{"id":4,"role":"status","label":"\#(status)"}]"#, focus: focus)
+        }
+        for role in ["treeitem", "row"] {
+            _ = try show("false", role: role)
+            XCTAssertEqual(try show("true", role: role), [checked])
+            XCTAssertTrue(stage.urgent)
+            XCTAssertEqual(stage.presenter.focused?.accessibilityCustomContent.first?.value, checked)
+            XCTAssertEqual(try show(#""mixed""#, role: role), [SemanticWords.state("mixedChecked")])
+            // With what the program says about it, and by itself.
+            XCTAssertEqual(try show("false", role: role, status: "0 selected"), ["\(unchecked), 0 selected"])
+            XCTAssertEqual(try show("true", key: nil, role: role, status: "0 selected"), [checked])
+            // Not one that the user isn't at.
+            XCTAssertEqual(try show("false", role: role, focus: 3, status: "0 selected"), [])
+            XCTAssertEqual(stage.presenter.focused?.accessibilityCustomContent.contains { [checked, unchecked].contains($0.value) }, false)
+        }
+    }
+
+    /// VoiceOver would only read the letters that differ.
+    func testAChoiceInAComboBoxIsReadWhole() throws {
+        let stage = Stage()
+        stage.listen()
+        func show(_ value: String, key: UInt16? = 125, active: String = "") throws -> [String] {
+            try stage.answers(key, #"[{"id":1,"role":"group","children":[2,3]},{"id":2,"role":"combobox","label":"Color","value":"\#(value)","sel":{"anchor":0,"focus":0}\#(active)},{"id":3,"role":"listbox","children":[4]},{"id":4,"role":"option","label":"blue"}]"#, focus: 2)
+        }
+        _ = try show("red")
+        XCTAssertEqual(try show("green"), ["green"])
+        XCTAssertTrue(stage.urgent)
+        // Typing is echoed, and one that changes by itself isn't an answer.
+        XCTAssertEqual(try show("greens", key: 1), [])
+        XCTAssertEqual(try show("red", key: nil), [])
+        // VoiceOver reads the item.
+        _ = try show("red", active: #","active":4"#)
+        XCTAssertEqual(try show("blue", active: #","active":4"#), [])
+    }
+
+    /// VoiceOver would read the line of the caret in the field that the focus leaves.
+    func testAFieldThatTheFocusLeavesKeepsQuiet() throws {
+        let stage = Stage()
+        stage.listen()
+        func show(_ caret: Int, focus: Int) throws -> Bool {
+            _ = try stage.answers(nil, #"[{"id":1,"role":"group","children":[2,3]},{"id":2,"role":"textbox","label":"Name","value":"Ada","sel":{"anchor":\#(caret),"focus":\#(caret)}},{"id":3,"role":"textbox","label":"City","value":"","sel":{"anchor":0,"focus":0}}]"#, focus: focus)
+            return stage.posted.contains("2 SelectedTextChanged")
+        }
+        _ = try show(3, focus: 2)
+        XCTAssertFalse(try show(0, focus: 3))
+        // One that the user wasn't at, and the one that the user is at.
+        XCTAssertTrue(try show(1, focus: 3))
+        _ = try show(1, focus: 2)
+        XCTAssertTrue(try show(2, focus: 2))
     }
 
     func testEmptyLinesAreSaid() throws {
