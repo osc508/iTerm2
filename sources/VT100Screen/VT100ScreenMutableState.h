@@ -777,4 +777,12 @@ lengthExcludingInBandSignaling:(int)lengthExcludingInBandSignaling
 
 @end
 
+// OSC 508. All on the mutation thread.
+@interface VT100ScreenMutableState(SemanticTree)
+- (void)createSemanticTreeSession;
+- (void)setSemanticTreeWanted:(BOOL)wanted;
+- (void)performSemanticTreeAction:(NSString *)action data:(NSDictionary<NSString *, id> *)data onNode:(uint32_t)node;
+- (void)endSemanticTreeSessionWithID:(NSInteger)sessionID;
+@end
+
 NS_ASSUME_NONNULL_END

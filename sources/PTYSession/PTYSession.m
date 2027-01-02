@@ -805,6 +805,9 @@ typedef NS_ENUM(NSUInteger, PTYSessionTurdType) {
     // sequence.
     iTermKittyDnDBridge *_kittyDnDBridge;
 
+    // OSC 508. Ends the session of a program that has gone.
+    iTermSemanticTreeProcessWatcher *_semanticTreeProcessWatcher;
+
     NSString *_badgeFontName;
     iTermVariableScope *_variablesScope;
     iTermColorScopeVariables *_colorScopeVariables;
@@ -1369,6 +1372,7 @@ ITERM_WEAKLY_REFERENCEABLE
     [_tailFindController stopTailFind];  // This frees the substring in the tail find context, if needed.
     _shell.delegate = nil;
     [_kittyDnDBridge release];
+    [_semanticTreeProcessWatcher release];
     [_pasteboard release];
     [_pbtext release];
     [_creationDate release];
@@ -5415,6 +5419,7 @@ webViewConfiguration:(WKWebViewConfiguration *)webViewConfiguration
     }
 
     RLog(@"  brokenPipe: set exited = YES");
+    [_semanticTreeProcessWatcher programDidExit];
     [self cancelRemoteCommandBecauseSessionEnded];
     // This posts PTYSessionExitedDidChangeNotification, so the sleep-prevention coordinator stops
     // counting this dead-but-open pane as a Prevent Sleep requester.
@@ -29455,6 +29460,53 @@ static NSString *IT2AuthorizationAnnouncementIdentifier(NSString *guid) {
     self.variablesScope.statusDetail = self.tabStatus.detailText;
     self.variablesScope.statusColor = self.tabStatus.statusTextColorHexString;
     [_delegate sessionTabStatusDidChange:self];
+}
+
+#pragma mark - Semantic tree (OSC 508)
+
+- (void)screenSemanticTreeDidChange:(iTermSemanticTreeSnapshot *)snapshot
+                      announcements:(NSArray<iTermSemanticTreeAnnouncement *> *)announcements {
+    if (!_semanticTreeProcessWatcher) {
+        __weak __typeof(self) weakSelf = self;
+        _semanticTreeProcessWatcher =
+        [[iTermSemanticTreeProcessWatcher alloc] initWithForegroundProcessGroup:^pid_t{
+            __block pid_t group = -1;
+            [weakSelf.shell withFileDescriptor:^(int fd) {
+                group = tcgetpgrp(fd);
+            }];
+            return group;
+        } ended:^(NSInteger sessionID) {
+            [weakSelf endSemanticTreeSessionWithID:sessionID];
+        }];
+    }
+    [_semanticTreeProcessWatcher watchSessionWithID:snapshot.sessionID];
+    [_textview semanticTreeDidChange:snapshot announcements:announcements];
+}
+
+- (void)endSemanticTreeSessionWithID:(NSInteger)sessionID {
+    [_screen mutateAsynchronously:^(VT100Terminal *terminal,
+                                    VT100ScreenMutableState *mutableState,
+                                    id<VT100ScreenDelegate> delegate) {
+        [mutableState endSemanticTreeSessionWithID:sessionID];
+    }];
+}
+
+- (void)textViewSetSemanticTreeWanted:(BOOL)wanted {
+    [_screen mutateAsynchronously:^(VT100Terminal *terminal,
+                                    VT100ScreenMutableState *mutableState,
+                                    id<VT100ScreenDelegate> delegate) {
+        [mutableState setSemanticTreeWanted:wanted];
+    }];
+}
+
+- (void)textViewPerformSemanticTreeAction:(NSString *)action
+                                     data:(NSDictionary<NSString *, id> *)data
+                                   onNode:(uint32_t)node {
+    [_screen mutateAsynchronously:^(VT100Terminal *terminal,
+                                    VT100ScreenMutableState *mutableState,
+                                    id<VT100ScreenDelegate> delegate) {
+        [mutableState performSemanticTreeAction:action data:data onNode:node];
+    }];
 }
 
 - (void)screenSetTabStatus:(VT100TabStatusUpdate *)status {
