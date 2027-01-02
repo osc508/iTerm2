@@ -252,8 +252,13 @@ final class SemanticTreeTests: XCTestCase {
     // MARK: Presenting
 
     private final class View: NSView, SemanticTreePresenterDelegate {
-        func semanticTreeFrame(column: Int, row: Int, columns: Int, rows: Int) -> NSRect { .zero }
-        func semanticTreeScreenFrame() -> NSRect { .zero }
+        /// The size of the screen in cells of 10 by 20, if it matters where things are.
+        var screen: (cols: Int, rows: Int)?
+        override var isFlipped: Bool { true }
+        func semanticTreeFrame(column: Int, row: Int, columns: Int, rows: Int) -> NSRect {
+            screen == nil ? .zero : NSRect(x: column * 10, y: row * 20, width: columns * 10, height: rows * 20)
+        }
+        func semanticTreeScreenFrame() -> NSRect { screen.map { semanticTreeFrame(column: 0, row: 0, columns: $0.cols, rows: $0.rows) } ?? .zero }
         func semanticTreeSetWanted(_ wanted: Bool) {}
         private(set) var performed: [String] = []
         func semanticTreePerformAction(_ action: String, data: [String: Any], onNode node: UInt32) { performed.append("\(node) \(action)") }
@@ -1308,6 +1313,98 @@ final class SemanticTreeTests: XCTestCase {
 
     /// Without this, VoiceOver doesn't follow the caret in a field that the program
     /// lets nobody else change.
+    /// VoiceOver's cursor can get to text that's scrolled out of view.
+    func testWhatTheCursorGetsToIsScrolledIntoView() throws {
+        let stage = Stage()
+        stage.listen()
+        func show(_ shown: ClosedRange<Int>) throws {
+            let lines = (2...4).map { #"{"id":\#($0),"role":"text","label":"Line \#($0)",\#(shown.contains($0) ? #""bounds":[0,\#($0 - shown.lowerBound),10,1]"# : #""actions":["scroll_into_view"]"#)}"# }
+            try stage.show(nodes: #"[{"id":1,"role":"region","children":[2,3,4,5]},\#(lines.joined(separator: ",")),{"id":5,"role":"textbox","label":"Message","actions":["focus","set_value"]}]"#, focus: 5)
+        }
+        func element(_ id: UInt32) throws -> SemanticTreeElement { try XCTUnwrap(stage.presenter.element(id)) }
+        let scrollToVisible = NSAccessibility.Action(rawValue: "AXScrollToVisible")
+        try show(3...4)
+        let above = try element(2), shown = try element(3)
+        // What's in view stays where it is, and nothing gets the program's focus.
+        try element(5).setAccessibilityFocused(true)
+        shown.setAccessibilityFocused(true)
+        above.setAccessibilityFocused(false)
+        XCTAssertEqual(stage.view.performed, [])
+        // VoiceOver does both as its cursor gets there, which is one landing.
+        above.accessibilityPerformAction(scrollToVisible)
+        above.setAccessibilityFocused(true)
+        above.accessibilityPerformAction(scrollToVisible)
+        XCTAssertEqual(stage.view.performed, ["2 scroll_into_view"])
+        try show(2...3)
+        XCTAssertTrue(try element(2) === above)
+        XCTAssertTrue(stage.posted.contains("2 Moved"))
+        XCTAssertFalse(stage.posted.contains("3 Moved") || stage.posted.contains("2 FocusedUIElementChanged"))
+        XCTAssertEqual(stage.posted.filter { $0 == "view LayoutChanged" }.count, 1)
+        // The user scrolls on by themselves, which doesn't move the cursor.
+        try show(3...4)
+        above.setAccessibilityFocused(true)
+        XCTAssertEqual(stage.view.performed.count, 1)
+        // Another visit is another landing, and so is another request later on.
+        shown.setAccessibilityFocused(true)
+        above.setAccessibilityFocused(true)
+        XCTAssertEqual(stage.view.performed.count, 2)
+        stage.wait(2)
+        above.accessibilityPerformAction(scrollToVisible)
+        XCTAssertEqual(stage.view.performed, Array(repeating: "2 scroll_into_view", count: 3))
+    }
+
+    /// VoiceOver goes up and down by where things are.
+    func testTextOutOfViewIsAboveOrBelowTheView() throws {
+        let stage = Stage()
+        stage.listen()
+        stage.view.screen = (60, 10)
+        func text(_ id: Int, _ bounds: String?) -> String {
+            #"{"id":\#(id),"role":"text","label":"Line \#(id)",\#(bounds.map { #""bounds":[\#($0)]"# } ?? #""actions":["scroll_into_view"]"#)}"#
+        }
+        func frames(_ ids: ClosedRange<UInt32>) throws -> [NSRect] { try ids.map { try XCTUnwrap(stage.presenter.element($0)).accessibilityFrame() } }
+        // Line 7 and 8 are on the screen, near its top, and the first group isn't at all.
+        func show(_ shown: [Int: String]) throws {
+            try stage.show(nodes: #"[{"id":1,"role":"region","children":[2,3],"bounds":[2,1,40,4]},{"id":2,"role":"group","children":[4,5]},{"id":3,"role":"group","children":[6,7,8,9,10],"bounds":[2,1,40,4]},"#
+                + (4...10).map { text($0, shown[$0]) }.joined(separator: ",") + "]", focus: 1)
+        }
+        try show([7: "4,1,30,1", 8: "4,4,30,1"])
+        let all = try frames(4...10), area = try frames(3...3)[0]
+        // Each is below the one before it, and as high and wide as a row on the screen.
+        XCTAssertTrue(zip(all, all.dropFirst()).allSatisfy { $0.minY >= $1.maxY }, "\(all)")
+        XCTAssertTrue(all.allSatisfy { $0.size == all[3].size && $0.minX == all[3].minX }, "\(all)")
+        XCTAssertTrue(all[2].minY == area.maxY && all[5].maxY == area.minY, "\(all)")
+        XCTAssertEqual(try frames(2...2)[0], all[0].union(all[1]))
+        // The mouse doesn't find them there.
+        XCTAssertNotEqual(stage.presenter.hitTest(NSPoint(x: all[2].midX, y: all[2].midY))?.node.id, 6)
+        // VoiceOver draws its outline before the program has scrolled, so what its cursor gets
+        // to is at the edge that it comes in at. That's not for long if nothing happens.
+        try XCTUnwrap(stage.presenter.element(5)).setAccessibilityFocused(true)
+        XCTAssertEqual(try frames(5...5)[0].maxY, area.maxY)
+        stage.wait(2)
+        XCTAssertEqual(try frames(4...10), all)
+        // With nothing on the screen they are below the area, and not in it.
+        try show([:])
+        XCTAssertTrue(try frames(6...10).allSatisfy { $0.maxY <= area.minY })
+        // Without the action there's no way to get there, and it has no place.
+        try stage.show(nodes: #"[{"id":1,"role":"region","children":[2,3],"bounds":[2,1,40,4]},{"id":2,"role":"text","label":"Far"},\#(text(3, "4,1,30,1"))]"#, focus: 1)
+        XCTAssertEqual(try frames(2...2), try frames(1...1))
+    }
+
+    func testTextOutOfViewOffersToScrollThere() throws {
+        let stage = Stage()
+        try stage.show(nodes: #"[{"id":1,"role":"region","children":[2,3,4]},{"id":2,"role":"text","label":"Above","actions":["scroll_into_view"]},{"id":3,"role":"text","label":"Shown"},{"id":4,"role":"button","label":"Run","actions":["click","scroll_into_view"]}]"#, focus: 4)
+        let names = NSSelectorFromString("accessibilityActionNames")
+        let above = try XCTUnwrap(stage.presenter.element(2)), run = try XCTUnwrap(stage.presenter.element(4))
+        XCTAssertTrue(above.responds(to: names))
+        XCTAssertEqual(above.accessibilityActionNames().map(\.rawValue), ["AXScrollToVisible"])
+        // A button would lose its press, and VoiceOver's cursor scrolls there anyway.
+        XCTAssertFalse(run.responds(to: names) || stage.presenter.element(3)?.responds(to: names) == true)
+        above.accessibilityPerformAction(.press)
+        XCTAssertEqual(stage.view.performed, [])
+        run.setAccessibilityFocused(true)
+        XCTAssertEqual(stage.view.performed, ["4 scroll_into_view"])
+    }
+
     func testFieldsToTypeInAreSettable() throws {
         let stage = Stage()
         for (fields, settable, placeholder) in [

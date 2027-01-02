@@ -558,6 +558,15 @@ class SemanticTreePresenter: NSObject {
     private(set) var snapshot: SemanticTreeSnapshot?
     private var latest: SemanticTreeSnapshot?
     private var elements: [UInt32: SemanticTreeElement] = [:]
+    /// The element that VoiceOver's cursor got to last, whether the program was asked to
+    /// show it, and when.
+    private weak var reached: SemanticTreeElement?
+    private var scrolledToReached = false
+    private var reachedAt = -TimeInterval.infinity
+    /// How long a program has to scroll to it.
+    private static let scrollTime: TimeInterval = 1
+    /// What `placesOutOfView` found in this tree.
+    private var knownPlacesOutOfView: [UInt32: PlaceOutOfView]?
     /// How often the focus has moved, and what live regions said as it did, until
     /// VoiceOver has begun on the focused element.
     private var focusMoves = 0
@@ -854,11 +863,88 @@ class SemanticTreePresenter: NSObject {
             return NSRect(x: min(max(frame.minX, screen.minX), screen.maxX),
                           y: min(max(frame.minY, screen.minY), screen.maxY), width: 0, height: 0)
         }
-        let frames = children(of: node).filter { $0.node.bounds != nil }.map { localFrame(of: $0.node) }
+        let places = placesOutOfView
+        if let place = places[node.id] {
+            // VoiceOver draws its outline as soon as its cursor gets there, before the program
+            // has scrolled, so this is already where the program is about to put it.
+            let isComing = scrolledToReached && reached?.node.id == node.id && now() - reachedAt < Self.scrollTime
+            let top = tree.region.map { snapshot.cursorRow - $0.cursor } ?? 0
+            return view.semanticTreeFrame(column: place.col, row: (isComing ? place.edge : place.row) + top, columns: place.cols, rows: 1)
+        }
+        var frames = children(of: node).filter { $0.node.bounds != nil }.map { localFrame(of: $0.node) }
+        if frames.isEmpty {
+            // Something that's out of view as a whole is where its contents are.
+            frames = children(of: node).filter { places[$0.node.id] != nil || hasPartsOutOfView($0.node) }.map { localFrame(of: $0.node) }
+        }
         guard let first = frames.first else {
             return boundsAround(node).map { localFrame(of: $0) } ?? view.semanticTreeScreenFrame()
         }
         return frames.dropFirst().reduce(first) { $0.union($1) }
+    }
+
+    /// Whether the program can scroll to it, but it isn't on the screen.
+    private func isOutOfView(_ node: SemanticTree.Node) -> Bool {
+        node.bounds == nil && accepts("scroll_into_view", node)
+    }
+
+    private func hasPartsOutOfView(_ node: SemanticTree.Node) -> Bool {
+        children(of: node).contains { isOutOfView($0.node) || hasPartsOutOfView($0.node) }
+    }
+
+    private struct PlaceOutOfView {
+        let col: Int, row: Int, cols: Int
+        /// The row at the edge of the view that it comes in at.
+        let edge: Int
+    }
+
+    /// Where the parts are that the program can scroll to but that aren't on the screen, as
+    /// it can't say that itself. Each gets a row of its own above or below the view, in the
+    /// order of the tree, as if the view went on. VoiceOver goes up and down by where things
+    /// are, and would take them for something on the screen if they had the place of what's
+    /// around them.
+    private var placesOutOfView: [UInt32: PlaceOutOfView] {
+        if let places = knownPlacesOutOfView { return places }
+        var places: [UInt32: PlaceOutOfView] = [:]
+        var parts: [SemanticTree.Node] = []
+        func needsPlace(_ node: SemanticTree.Node) -> Bool { isOutOfView(node) && places[node.id] == nil }
+        func visit(_ node: SemanticTree.Node, in area: SemanticTree.Bounds?) {
+            let area = node.bounds ?? area
+            if node.children.isEmpty || isOutOfView(node) && !hasPartsOutOfView(node) { return parts.append(node) }
+            let start = parts.count
+            children(of: node).forEach { visit($0.node, in: area) }
+            guard let area else { return }
+            let bottom = area.row + area.rows - 1
+            // Above the next one on the screen.
+            var next: (index: Int, bounds: SemanticTree.Bounds)?
+            for index in (start..<parts.count).reversed() {
+                if let bounds = parts[index].bounds {
+                    next = (index, bounds)
+                } else if let next, needsPlace(parts[index]) {
+                    places[parts[index].id] = .init(col: next.bounds.col, row: area.row - (next.index - index), cols: next.bounds.cols, edge: area.row)
+                }
+            }
+            // The others are below the last one on the screen, or below the area if nothing
+            // in it is.
+            var last: (index: Int, bounds: SemanticTree.Bounds)? = next == nil && node.bounds != nil ? (index: start - 1, bounds: area) : nil
+            for index in start..<parts.count {
+                if let bounds = parts[index].bounds {
+                    last = (index, bounds)
+                } else if let last, needsPlace(parts[index]) {
+                    places[parts[index].id] = .init(col: last.bounds.col, row: bottom + index - last.index, cols: last.bounds.cols, edge: bottom)
+                }
+            }
+        }
+        if let root, let view {
+            // A root that doesn't say where it is has the whole screen.
+            let cell = view.semanticTreeFrame(column: 0, row: 0, columns: 1, rows: 1).size, screen = view.semanticTreeScreenFrame().size
+            let all = cell.width > 0 && cell.height > 0
+                ? SemanticTree.Bounds(col: 0, row: 0, cols: Int((screen.width / cell.width).rounded()), rows: Int((screen.height / cell.height).rounded())) : nil
+            var node = root.node
+            node.bounds = node.bounds ?? all
+            visit(node, in: nil)
+        }
+        knownPlacesOutOfView = places
+        return places
     }
 
     /// The nearest node around this one that says where it is. A table's row often
@@ -868,7 +954,7 @@ class SemanticTreePresenter: NSObject {
         var next = elements[node.id]
         while let element = next, element.node.id != tree?.root {
             next = element.parentID.flatMap { elements[$0] }
-            if let next, next.node.bounds != nil { return next.node }
+            if let next, next.node.bounds != nil || placesOutOfView[next.node.id] != nil { return next.node }
         }
         return nil
     }
@@ -898,6 +984,23 @@ class SemanticTreePresenter: NSObject {
         guard let view, tree != nil else { return false }
         view.semanticTreePerformAction(name, data: data, onNode: node.id)
         return true
+    }
+
+    /// VoiceOver's cursor got to an element, which may be out of view in something that
+    /// scrolls. The program is asked once to show it: scrolling sends a new tree, and
+    /// VoiceOver may then set the focus on the same element again. Nor does a program that
+    /// scrolls on by itself, or a user who does, get pulled back.
+    func cursorReached(_ element: SemanticTreeElement) {
+        if element !== reached { scroll(to: element) }
+    }
+
+    /// VoiceOver also asks for this as its cursor gets to an element, right before or after
+    /// it sets the focus there. That's one landing, so the program is only asked once.
+    func scroll(to element: SemanticTreeElement) {
+        if element === reached, scrolledToReached, now() - reachedAt < Self.scrollTime { return }
+        reached = element
+        scrolledToReached = accepts("scroll_into_view", element.node) && perform("scroll_into_view", on: element.node)
+        reachedAt = now()
     }
 
     // MARK: Updates
@@ -944,6 +1047,7 @@ class SemanticTreePresenter: NSObject {
         snapshot = latest
 
         elements = [:]
+        knownPlacesOutOfView = nil
         tables = [:]
         for node in (tree?.nodes ?? [:]).values {
             // Programs may give an id to a different control once the old one
@@ -1108,6 +1212,7 @@ class SemanticTreePresenter: NSObject {
 
         let nodes = elements.mapValues { $0.node }
         var layoutChanged = old == nil || snapshot == nil || shown != oldShown
+        var scrolledIn: SemanticTreeElement?
         for (id, element) in oldElements where elements[id] !== element {
             post(element, .uiElementDestroyed, nil)
             layoutChanged = true
@@ -1131,6 +1236,11 @@ class SemanticTreePresenter: NSObject {
             if element === focused, element === oldFocus, let old = before.bounds, let new = now.bounds, old != new {
                 post(element, .moved, nil)
                 if old.cols != new.cols || old.rows != new.rows { post(element, .resized, nil) }
+            } else if element === reached, scrolledToReached, before.bounds != now.bounds {
+                // It may not have had a place before.
+                post(element, .moved, nil)
+                post(element, .resized, nil)
+                scrolledIn = element
             }
             if before.invalid != now.invalid { post(element, .init(rawValue: "AXInvalidStatusChanged"), nil) }
             if before.busy != now.busy { post(element, .init(rawValue: "AXElementBusyChanged"), nil) }
@@ -1153,7 +1263,10 @@ class SemanticTreePresenter: NSObject {
         // that gets the focus: "Files window". The focus is enough to go by then. The
         // first tree of a program needs both.
         let closed = focus != nil && focus !== oldFocus && old?.sessionID == snapshot?.sessionID && oldFocus.map { elements[$0.node.id] !== $0 } == true
-        if layoutChanged, !(closed && sessionIsFocused) {
+        if let scrolledIn {
+            // VoiceOver looks again at where things are, and so where its outline goes.
+            post(view, .layoutChanged, [.uiElements: [scrolledIn]])
+        } else if layoutChanged, !(closed && sessionIsFocused) {
             // Without a place to go to, VoiceOver may look for one itself, and
             // then it sometimes leaves the element that has the focus.
             let destination = focus !== oldFocus && sessionIsFocused ? focus : nil

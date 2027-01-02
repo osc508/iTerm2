@@ -194,6 +194,31 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
         return states
     }
 
+    /// Browsers offer this on everything that can be scrolled to. AppKit only knows it by
+    /// the old way to list actions, which NSAccessibilityElement doesn't have. An element
+    /// that has that loses all its other actions, so it's only for those without any, such
+    /// as text. VoiceOver's cursor scrolls to the others too.
+    private static let scrollToVisible = NSAccessibility.Action(rawValue: "AXScrollToVisible")
+
+    /// By name, as they're deprecated.
+    private static let oldActionSelectors: Set<String> = ["accessibilityActionNames", "accessibilityPerformAction:", "accessibilityActionDescription:"]
+
+    override func responds(to selector: Selector!) -> Bool {
+        guard let selector, Self.oldActionSelectors.contains(NSStringFromSelector(selector)) else { return super.responds(to: selector) }
+        return accepts("scroll_into_view") && node.actions.allSatisfy { $0 == "scroll_into_view" } && node.customActions.isEmpty
+    }
+
+    @available(macOS, deprecated: 10.10)
+    override func accessibilityActionNames() -> [NSAccessibility.Action] { [Self.scrollToVisible] }
+
+    @available(macOS, deprecated: 10.10)
+    override func accessibilityActionDescription(_ action: NSAccessibility.Action) -> String? { "scroll to visible" }
+
+    @available(macOS, deprecated: 10.10)
+    override func accessibilityPerformAction(_ action: NSAccessibility.Action) {
+        if action == Self.scrollToVisible { presenter?.scroll(to: self) }
+    }
+
     @available(macOS, deprecated: 10.10)
     override func accessibilityAttributeNames() -> [NSAccessibility.Attribute] {
         super.accessibilityAttributeNames() + position.keys + mark.keys + states.keys
@@ -259,9 +284,11 @@ class SemanticTreeElement: NSAccessibilityElement, AXCustomContentProvider {
         return presenter.sessionIsFocused && presenter.focused === self
     }
 
-    /// VoiceOver does this as its cursor moves, which mustn't change anything
-    /// in the program. All it means is that the user is in this session.
+    /// VoiceOver does this as its cursor moves, which mustn't click anything in the
+    /// program or move its focus. All it means is that the user is in this session, and
+    /// that what they're reading should be on the screen.
     override func setAccessibilityFocused(_ focused: Bool) {
+        if focused { presenter?.cursorReached(self) }
         guard focused, let view = presenter?.view, view.window?.firstResponder !== view else { return }
         view.window?.makeFirstResponder(view)
     }
